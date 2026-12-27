@@ -151,7 +151,7 @@ private val tabs = listOf(NavTab("Chats", Icons.AutoMirrored.Filled.Chat), NavTa
                 0 -> ChatsTab({ chat = it }) { tab = 1 }
                 1 -> PeopleTab { chat = "u:$it" }
                 2 -> FeedTab { chat = "u:$it" }
-                3 -> ExtrasTab { if (it in setOf("editor", "anim")) StudioActivity.open(ctx, it) else tool = it }
+                3 -> ExtrasTab { if (it in setOf("editor", "anim")) StudioActivity.open(ctx, it) else if (it == "guard") com.network.app.guard.GuardActivity.open(ctx) else tool = it }
                 else -> MeTab { page = it }
             }
         }
@@ -752,6 +752,7 @@ private sealed class ChatRow { class Day(val label: String) : ChatRow(); class M
 private class Feature(val key: String, val title: String, val icon: ImageVector, val color: Color)
 private val features = listOf(
     Feature("fast", "High speed transfer", Icons.Filled.Bolt, Color(0xFF2952CC)),
+    Feature("apps", "Send apps", Icons.Filled.Apps, Color(0xFFD97706)),
     Feature("calls", "Calls", Icons.Filled.Call, Color(0xFF16A34A)),
     Feature("media", "Media group", Icons.Filled.MusicNote, Color(0xFF7C3AED)),
     Feature("web", "Share by camera", Icons.Filled.QrCode2, Color(0xFF0E9F94)),
@@ -767,13 +768,15 @@ private val extraApps = listOf(
     ExtraApp("social", "Video downloader", "Save videos from YouTube, TikTok, Instagram, X, Facebook and more", R.drawable.ic_app_download),
     ExtraApp("status", "Status saver", "Save WhatsApp and WhatsApp Business statuses", R.drawable.ic_app_status),
     ExtraApp("cast", "Show on a PC", "Play something here and watch it on your computer", R.drawable.ic_app_cast),
-    ExtraApp("net", "Internet sharing", "Browse with a nearby device's internet, or share yours", R.drawable.ic_app_internet))
+    ExtraApp("net", "Internet sharing", "Browse with a nearby device's internet, or share yours", R.drawable.ic_app_internet),
+    ExtraApp("guard", "Data Guard", "Choose which apps can use mobile data, and see where it goes", R.drawable.ic_app_guard))
 
 @Composable fun ExtrasTab(open: (String) -> Unit) {
     rv(); val cs = MaterialTheme.colorScheme
     val reach = Mesh.reachable().size
     fun sub(k: String) = when (k) {
         "fast" -> "Send big files straight to another phone over Wi-Fi"
+        "apps" -> "Pick apps on this phone and send them to someone near you"
         "calls" -> if (reach > 0) "$reach ${if (reach == 1) "person" else "people"} you can call now" else "Talk to anyone connected, even through others"
         "media" -> "Play audio on everyone's phone at once"
         "web" -> "Give the app or files to any phone with a QR code"
@@ -818,6 +821,7 @@ private val extraApps = listOf(
     when (key) {
         "media" -> AudioTab({ openChat("g:$it") }, back)
         "calls" -> CallsScreen(back)
+        "apps" -> AppShareScreen(back)
         "fast" -> HighSpeedScreen(back)
         "web" -> WebShareScreen(back)
         "updates" -> UpdatesScreen(back)

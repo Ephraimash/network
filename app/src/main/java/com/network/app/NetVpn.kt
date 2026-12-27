@@ -2,18 +2,23 @@ package com.network.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.network.app.guard.Guard
+import com.network.app.guard.Store
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,11 +35,13 @@ import kotlin.random.Random
  * phone's own networks: the traffic rides the Bluetooth / Wi-Fi / Nearby link between the two devices.
  *
  * Network itself and Google Play services are left out of the tunnel, so the links between devices keep working.
+ * The person can choose which apps use it (SharedApps). The others aren't in the tunnel and keep the phone's own connection, except
+ * apps that Data Guard blocks on mobile data: those are taken in and refused, or they would get past the guard while it is paused.
  * Only IPv4 TCP and DNS are carried; other UDP (for example QUIC) is dropped and apps fall back to TCP by themselves.
  */
 class NetVpn : VpnService() {
     companion object {
-        private const val ADDR = "10.111.0.2"
+        const val ADDR = "10.111.0.2"
         private const val DNS_ADDR = "10.111.0.53"
         private const val MTU = 1500
         private const val UP_MAX = 512 * 1024          // bytes from an app waiting to go out, per connection
@@ -43,6 +50,11 @@ class NetVpn : VpnService() {
         var running by mutableStateOf(false)
             private set
         @Volatile private var instance: NetVpn? = null
+        /** This tunnel has, or is about to take, Android's single VPN place. Data Guard waits while it is true. Changed under Guard.slot. */
+        @Volatile var holding = false
+            private set
+        /** The choice of apps changed, here or in Data Guard: update the tunnel without dropping open connections. Not on the main thread. */
+        fun recheck() { instance?.raise(first = false) }
         private val main = Handler(Looper.getMainLooper())
 
         /** The system's "allow this VPN" screen, or null if it was already allowed. */
@@ -51,7 +63,7 @@ class NetVpn : VpnService() {
         fun stop(@Suppress("UNUSED_PARAMETER") c: Context) { instance?.shutdown() }
     }
 
-    private var tun: ParcelFileDescriptor? = null
+    @Volatile private var tun: ParcelFileDescriptor? = null
     private var out: FileOutputStream? = null
     private val outLock = Any()
     @Volatile private var alive = false
@@ -61,37 +73,76 @@ class NetVpn : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (alive) return START_STICKY
-        if (Tether.using == null) { stopSelf(); return START_NOT_STICKY }
+        if (Tether.using == null) {
+            // Android's "Always-on VPN" can pick this service instead of Data Guard's: pass it on
+            Guard.init(this); if (Store.now.enabled) Guard.start(this)
+            stopSelf(); return START_NOT_STICKY
+        }
+        Thread({ if (!raise()) main.post { if (!alive) stopSelf() } }, "vpn-start").apply { isDaemon = true; start() }
+        return START_STICKY
+    }
+
+    private var applied: SharedApps.Use? = null
+    @Volatile private var refused = emptySet<Int>()
+
+    /** Opens the tunnel for the chosen apps, or replaces it when the choice changed. False if there is no tunnel afterwards. */
+    private fun raise(first: Boolean = true): Boolean {
+        val use = SharedApps.now(this)                    // slow, so outside the lock
+        synchronized(Guard.slot) {
+            if (Tether.using == null) { shutdown(); return false }
+            if (alive && use == applied) return true
+            if (!alive && !first) return false            // switched off in the meantime
+            holding = true
+            val pfd = try { build(use)?.establish() } catch (_: Exception) { null }
+            if (pfd == null) {
+                if (alive) shutdown() else { holding = false; Guard.kick() }
+                return false
+            }
+            val old = tun
+            refused = use.refusedUids; applied = use; tun = pfd
+            synchronized(outLock) { out = FileOutputStream(pfd.fileDescriptor) }
+            if (!alive) {
+                alive = true; instance = this; main.post { running = alive }
+                Thread({ timerLoop() }, "vpn-timer").apply { isDaemon = true; start() }
+            }
+            Thread({ readLoop(pfd) }, "vpn-read").apply { isDaemon = true; start() }
+            try { old?.close() } catch (_: Exception) {}
+        }
+        Guard.kick()                                      // it closes its own tunnel, which this one has replaced
+        return true
+    }
+    /** Null if no app would be in it: a VPN without a list of apps takes in every app on the phone. */
+    private fun build(use: SharedApps.Use): Builder? {
         val b = Builder().setSession("Network internet sharing").addAddress(ADDR, 32).addRoute("0.0.0.0", 0)
             .addDnsServer(DNS_ADDR).setMtu(MTU).setBlocking(true)
-        try { b.addDisallowedApplication(packageName) } catch (_: Exception) {}
-        try { b.addDisallowedApplication("com.google.android.gms") } catch (_: Exception) {}      // Nearby links run inside Play services
+        val chosen = use.chosen
+        if (chosen == null) for (p in SharedApps.never(this)) try { b.addDisallowedApplication(p) } catch (_: Exception) {}
+        else if ((chosen + use.refused).count { p -> try { b.addAllowedApplication(p); true } catch (_: Exception) { false } } == 0) return null
         try { b.setUnderlyingNetworks(arrayOf()) } catch (_: Exception) {}                          // carried by the device-to-device link, not a phone network
-        val pfd = try { b.establish() } catch (_: Exception) { null }
-        if (pfd == null) { stopSelf(); return START_NOT_STICKY }
-        tun = pfd; out = FileOutputStream(pfd.fileDescriptor); alive = true; instance = this
-        main.post { running = true }
-        Thread({ readLoop(pfd) }, "vpn-read").apply { isDaemon = true; start() }
-        Thread({ timerLoop() }, "vpn-timer").apply { isDaemon = true; start() }
-        return START_STICKY
+        return b
+    }
+    /** Whether the app behind a new connection is one Data Guard blocks. Android tells who it is from Android 10 on. */
+    private fun isRefused(src: Int, sp: Int, dst: Int, dp: Int): Boolean {
+        if (refused.isEmpty() || Build.VERSION.SDK_INT < 29) return false
+        return try { getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(6, InetSocketAddress(ipText(src), sp), InetSocketAddress(ipText(dst), dp)) in refused } catch (_: Exception) { false }
     }
     override fun onRevoke() { shutdown() }
     override fun onDestroy() { shutdown(); super.onDestroy() }
 
     fun shutdown() {
-        if (!alive) return
-        alive = false
+        synchronized(Guard.slot) { if (!alive) return; alive = false; holding = false; applied = null }
         conns.values.toList().forEach { it.reset(sendRst = false) }; conns.clear()
         try { tun?.close() } catch (_: Exception) {}
         tun = null; out = null; instance = null
         main.post { running = false }
         stopSelf()
+        Guard.kick()                                      // Data Guard may have the VPN place back
     }
 
     // ------------------------------------------------------------ packets in
     private fun readLoop(pfd: ParcelFileDescriptor) {
         val inp = FileInputStream(pfd.fileDescriptor); val buf = ByteArray(32767)
-        while (alive) {
+        while (alive && tun === pfd) {
             val n = try { inp.read(buf) } catch (_: Exception) { break }
             if (n <= 0) continue
             try { packet(buf, n) } catch (_: Exception) {}
@@ -133,7 +184,7 @@ class NetVpn : VpnService() {
         if (flags and SYN != 0 && flags and ACK == 0) {
             if (c != null && c.state != 3) { if (c.state == 1) c.sendSynAck(); return }      // the app repeated its SYN
             if (c != null) conns.remove(key, c)
-            if (!alive || conns.size > 600 || (dst == ip(DNS_ADDR))) { rawRst(dst, dp, src, sp, 0, seq + 1); return }
+            if (!alive || conns.size > 600 || (dst == ip(DNS_ADDR)) || isRefused(src, sp, dst, dp)) { rawRst(dst, dp, src, sp, 0, seq + 1); return }
             var mss = 536; var ws = -1; var p = ihl + 20
             while (p < ds) {
                 when (b[p].toInt() and 0xFF) {

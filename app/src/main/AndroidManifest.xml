@@ -33,6 +33,12 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Data Guard: its status notification, starting again after a restart, and reading Android's data counters (the person allows that in settings) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- the list of installed apps: Data Guard, sending apps, and choosing apps for internet sharing -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- optional radios: the app still installs on phones without them -->
     <uses-feature android:name="android.hardware.wifi.aware" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
@@ -86,6 +92,22 @@
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/copy_watch" />
         </service>
+        <!-- Data Guard -->
+        <activity android:name=".guard.GuardActivity" android:exported="false" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize" />
+        <service android:name=".guard.GuardService" android:exported="false" android:foregroundServiceType="specialUse" android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true" />
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local VPN that blocks mobile data for the apps the user chose. It must keep running to notice when the phone changes between Wi-Fi and mobile data." />
+        </service>
+        <receiver android:name=".guard.BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- Android's answer when an app received as a bundle is being installed -->
+        <receiver android:name=".AppInstallResult" android:exported="false" />
         <service android:name=".CastService" android:exported="false" android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

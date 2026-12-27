@@ -61,6 +61,8 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
 @Composable fun InternetSharingScreen(back: () -> Unit) {
     var browsing by remember { mutableStateOf(false) }
     if (browsing && Tether.using != null) { SharedBrowser { browsing = false }; return }
+    var choosing by remember { mutableStateOf(false) }
+    if (choosing) { SharedAppsScreen { choosing = false }; return }
     val online = remember { Tether.internet() != null }
     var share by rememberSaveableBool(online && Tether.using == null)
     Column(Modifier.fillMaxSize()) {
@@ -72,7 +74,7 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            if (share) ShareSide() else UseSide { browsing = true }
+            if (share) ShareSide() else UseSide({ choosing = true }) { browsing = true }
         }
     }
 }
@@ -80,7 +82,7 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
 @Composable private fun rememberSaveableBool(initial: Boolean) = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial) }
 
 // ------------------------------------------------------------ using someone's internet
-@Composable private fun UseSide(openBrowser: () -> Unit) {
+@Composable private fun UseSide(chooseApps: () -> Unit, openBrowser: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val using = Tether.using
     LaunchedEffect(using) { while (using == null) { Tether.query(); delay(4000) } }
@@ -120,12 +122,16 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
             if (r.resultCode == android.app.Activity.RESULT_OK) NetVpn.start(ctx)
         }
         Group {
-            SettingRow(Icons.Filled.Apps, "Use in all apps", if (NetVpn.running) "Other apps are using this connection" else "Let other apps use this connection too", iconTint = Teal) {
+            SettingRow(Icons.Filled.Apps, "Use in other apps", if (NetVpn.running) "${SharedApps.summary()} · on" else "Let other apps use this connection too", iconTint = Teal) {
                 Switch(NetVpn.running, { on ->
                     if (!on) NetVpn.stop(ctx)
+                    else if (SharedApps.onlyChosen && SharedApps.chosen.isEmpty()) { toast(ctx, "Choose at least one app first"); chooseApps() }
                     else { val i = NetVpn.permission(ctx); if (i == null) NetVpn.start(ctx) else vpnAsk.launch(i) }
                 })
             }
+            RowDivider()
+            AllowedAppsRow(chooseApps)
+            RowDivider()
             SettingRow(Icons.Filled.DataSaverOn, "Data saver", "Pages load without pictures", iconTint = Teal) { Switch(Tether.dataSaver, { Tether.setSaver(it) }) }
         }
     } else {
@@ -152,9 +158,13 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
                 }
             }
         }
+        Spacer(Modifier.height(12.dp))
+        Group { AllowedAppsRow(chooseApps) }
     }
     UsageCard("Data you've used", Tether.usedToday(), Tether.usedMonth(), Tether.usedAll())
 }
+
+@Composable private fun AllowedAppsRow(open: () -> Unit) = SettingRow(Icons.Filled.Checklist, "Apps that can use it", SharedApps.summary(), open, iconTint = Teal)
 
 // ------------------------------------------------------------ sharing this phone's internet
 @Composable private fun ShareSide() {
@@ -168,6 +178,9 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
             if (net != null) null else "Connect to Wi-Fi or mobile data to share", iconTint = if (net != null) Teal else cs.error) {}
         RowDivider()
         SettingRow(Icons.Filled.PersonAdd, "Let nearby devices ask", "You choose who can use it", iconTint = Teal) { Switch(Tether.allowRequests, { Tether.setAllow(it) }) }
+        RowDivider()
+        val ctx = LocalContext.current
+        SettingRow(Icons.Filled.Shield, "Save mobile data on this phone", "Choose which of your own apps can use it, with Data Guard", { com.network.app.guard.GuardActivity.open(ctx) }, iconTint = Teal)
     }
     if (Tether.guests.isNotEmpty()) {
         Spacer(Modifier.height(12.dp))

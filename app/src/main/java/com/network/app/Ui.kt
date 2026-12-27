@@ -132,6 +132,7 @@ fun qr(s: String): ImageBitmap {
 }
 fun sizeText(b: Long) = when { b < 1024 -> "$b B"; b < 1_048_576 -> "${b / 1024} KB"; b < 1_073_741_824 -> "%.1f MB".format(b / 1_048_576.0); else -> "%.2f GB".format(b / 1_073_741_824.0) }
 fun openFile(ctx: Context, path: String) {
+    if (path.endsWith(".apks", true)) { AppShare.install(ctx, File(path)); return }      // an app in several parts: Android's installer can't open the bundle itself
     try {
         val f = File(path); val u = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
         ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, Net.mime(f.name.substringAfter('_')))

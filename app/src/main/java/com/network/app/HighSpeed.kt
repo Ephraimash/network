@@ -86,6 +86,11 @@ object HighSpeed {
         if (list.isEmpty()) { status = "Couldn't read those files"; return }
         offerItems(to, list, inChat, 0)
     }
+    /** Sends files under names of their own (apps: on the phone they are all called base.apk). */
+    fun sendNamed(to: String, files: List<Triple<Uri, String, Long>>) {
+        if (busy) { status = "A transfer is already running"; return }
+        offerItems(to, files.map { (u, n, s) -> Item(u, n, s) }, false, 0)
+    }
     /** Sends this app itself to someone who asked for the update. */
     fun sendApp(to: String, version: Int) {
         if (busy) return
@@ -239,7 +244,7 @@ object HighSpeed {
         try { server?.close() } catch (_: Exception) {}; server = null
         if (inOurGroup) { inOurGroup = false; try { mgr?.removeGroup(ch, null) } catch (_: Exception) {} }
         tell(peer, "bt", s)
-        Net.sendHsFiles(peer, s, items.map { it.uri }, update, chat) { ok -> if (!ok) finish(s, "Couldn't reach them over Bluetooth") }
+        Net.sendHsFiles(peer, s, items.map { it.uri }, items.map { it.name }, update, chat) { ok -> if (!ok) finish(s, "Couldn't reach them over Bluetooth") }
         Net.ver++
     }
     /** Receiver: whether a file offered over the link belongs to the transfer we accepted. */

@@ -181,7 +181,9 @@ object Tether {
     private fun ok(n: Network?) = n != null && cm().getNetworkCapabilities(n)?.let { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } == true
     /** A network that really reaches the internet. The active one first; otherwise any (a phone on a Wi-Fi with no internet may still have mobile data). */
     @Suppress("DEPRECATION")
-    private fun internetNetwork(): Network? = cm().activeNetwork?.takeIf { ok(it) } ?: cm().allNetworks.firstOrNull { ok(it) }
+    private fun internetNetwork(): Network? = cm().activeNetwork?.takeIf { ok(it) && !ownVpn(it) } ?: cm().allNetworks.firstOrNull { ok(it) && !ownVpn(it) }
+    /** Android shows an app its own VPN as the active network. Data Guard's tunnel leads nowhere, so guests must never be sent into it. */
+    private fun ownVpn(n: Network) = cm().getLinkProperties(n)?.linkAddresses?.any { com.network.app.guard.Vpns.isOurs(it.address.hostAddress) } == true
 
     // ------------------------------------------------------------ control messages (called by Net on the main thread)
     fun handle(from: String, o: JSONObject) {

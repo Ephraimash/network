@@ -27,7 +27,10 @@ android {
     lint { checkReleaseBuilds = false }
     androidResources { noCompress += listOf("onnx") }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    kotlinOptions { jvmTarget = "17" }
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += listOf("-opt-in=androidx.compose.material3.ExperimentalMaterial3Api", "-opt-in=androidx.compose.foundation.layout.ExperimentalLayoutApi")
+    }
 }
 // The video downloader (src/main/python/dl.py). The newest tools are fetched while the app is being built and packed inside it, and the app can
 // fetch newer ones for itself later. --no-deps because some packages these ones list have no Android version; dl.py stands in for what
@@ -63,5 +66,6 @@ dependencies {
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
     implementation("androidx.webkit:webkit:1.12.1")                         // internet sharing: browser traffic goes through the shared link
+    testImplementation("junit:junit:4.13.2")                                // Data Guard's rules: gradle test
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

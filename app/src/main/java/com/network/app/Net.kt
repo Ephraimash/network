@@ -520,9 +520,9 @@ object Net : LanHost, MeshHost {
     /** Files shared together, as lists of records (for the "Shared with Network" list). */
     fun qrSets(): List<List<JSONObject>> = qrShares.values.groupBy { it.optString("set").ifEmpty { it.getString("fid") } }.values.toList()
 
-    private fun copyIn(uri: Uri, fid: String): File {
-        var name = "file"
-        app.contentResolver.query(uri, null, null, null, null)?.use {
+    private fun copyIn(uri: Uri, fid: String, given: String? = null): File {
+        var name = given ?: "file"
+        if (given == null) app.contentResolver.query(uri, null, null, null, null)?.use {
             if (it.moveToFirst()) { val i = it.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (i >= 0) name = it.getString(i) }
         }
         val f = File(File(app.filesDir, "out").apply { mkdirs() }, "${fid}_${name.replace('/', '_')}")
@@ -554,10 +554,10 @@ object Net : LanHost, MeshHost {
 
     private val dmOut = HashMap<String, Pair<File, String>>()
     /** High speed transfer's Bluetooth / Nearby route: offers the files over the fastest direct link to [to]. */
-    fun sendHsFiles(to: String, sid: String, uris: List<Uri>, update: Int, chat: Boolean, done: (Boolean) -> Unit) {
+    fun sendHsFiles(to: String, sid: String, uris: List<Uri>, names: List<String>, update: Int, chat: Boolean, done: (Boolean) -> Unit) {
         Thread {
             val files = ArrayList<Pair<String, File>>()
-            uris.forEach { u -> val fid = newFid(); try { files.add(fid to copyIn(u, fid)) } catch (_: Exception) {} }
+            uris.forEachIndexed { i, u -> val fid = newFid(); try { files.add(fid to copyIn(u, fid, names.getOrNull(i))) } catch (_: Exception) {} }
             h.post {
                 val ep = peerEp(to)
                 if (ep == null || files.size < uris.size) { files.forEach { it.second.delete() }; done(false); return@post }
@@ -1271,6 +1271,7 @@ object Net : LanHost, MeshHost {
     fun addReceived(fid: String, name: String, path: String, from: String, pub: String) {
         received.add(JSONObject().put("fid", fid).put("name", name).put("path", path).put("from", from).put("g", "").put("pub", pub))
         log("Received file \"$name\""); touch()
+        if (AppShare.isApp(name)) AppShare.arrived()
     }
     private val cancelled: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     fun cancelXfer(pid: Long) {
