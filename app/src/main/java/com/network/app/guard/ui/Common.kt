@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.network.app.NetTheme
+import com.network.app.SoftCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -54,17 +53,12 @@ fun DataGuardTheme(isDark: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface),
-    ) { Column(Modifier.padding(16.dp), content = content) }
-}
+fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = SoftCard(modifier, null, content)
 
 @Composable
 fun Notice(title: String, text: String, vararg actions: Pair<String, () -> Unit>) {
     val x = LocalExtra.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(x.warnBg).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (actions.isEmpty()) 14.dp else 4.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(x.warnBg).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (actions.isEmpty()) 14.dp else 4.dp)) {
         Text(title, color = x.warnText, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
         Text(text, color = x.warnText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
         if (actions.isNotEmpty()) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

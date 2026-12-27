@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="copy_watch_name">Network: offer copied videos</string>
-    <string name="copy_watch_about">When you copy a video link in any app, Network asks if you want to download it. It notices when something is copied and checks whether it is a video link. It can\'t read your screen, and nothing you copy is kept or sent anywhere unless you choose Download.</string>
-</resources>

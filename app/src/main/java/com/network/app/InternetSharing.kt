@@ -11,12 +11,9 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,13 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -53,10 +44,6 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 
-private val Teal = Color(0xFF0F9488)
-
-private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b / 1024} KB/s"; else -> "%.1f MB/s".format(b / 1_048_576.0) }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun InternetSharingScreen(back: () -> Unit) {
     var browsing by remember { mutableStateOf(false) }
@@ -66,13 +53,8 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
     val online = remember { Tether.internet() != null }
     var share by rememberSaveableBool(online && Tether.using == null)
     Column(Modifier.fillMaxSize()) {
-        Header("Internet sharing", "Browse with a nearby device's internet", back)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-            SegmentedButton(!share, { share = false }, SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("Use internet") }
-            SegmentedButton(share, { share = true }, SegmentedButtonDefaults.itemShape(1, 2), icon = {}) {
-                Text("Share mine"); if (Tether.guests.isNotEmpty()) { Spacer(Modifier.width(6.dp)); Badge { Text("${Tether.guests.size}") } }
-            }
-        }
+        Header("Internet sharing", null, back)
+        PillTabs(listOf("Use someone's", "Share mine"), if (share) 1 else 0, Modifier.padding(horizontal = 16.dp), listOf(null, Tether.guests.size.takeIf { it > 0 })) { share = it == 1 }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             if (share) ShareSide() else UseSide({ choosing = true }) { browsing = true }
         }
@@ -83,46 +65,23 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
 
 // ------------------------------------------------------------ using someone's internet
 @Composable private fun UseSide(chooseApps: () -> Unit, openBrowser: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
     val using = Tether.using
     LaunchedEffect(using) { while (using == null) { Tether.query(); delay(4000) } }
-    if (Tether.ended.isNotEmpty()) StatusStrip(Icons.Filled.Info, Tether.ended, "OK") { Tether.ended = "" }
+    Spacer(Modifier.height(12.dp))
+    if (Tether.ended.isNotEmpty()) SoftCard(Modifier.padding(bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) { Text(Tether.ended, Modifier.weight(1f)); TextButton({ Tether.ended = "" }) { Text("OK") } }
+    }
     if (using != null) {
         Tether.tick
         val link = Tether.bestLink(using)
-        Spacer(Modifier.height(12.dp))
-        Panel(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(Tether.usingName, 44.dp, link != null); Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Using ${Tether.usingName}'s internet", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Small(if (link != null) "Through ${Tether.via(link)}" else "Reconnecting…", color = if (link != null) cs.secondary else cs.error)
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                LiveMeter(Tether.rateDown, Tether.rateUp, Tether.history, Tether.sesDown.get() + Tether.sesUp.get(), "used this session")
-                if (Tether.limit > 0) {
-                    val used = Tether.sesDown.get() + Tether.sesUp.get()
-                    LinearProgressIndicator(progress = { (used.toFloat() / Tether.limit).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 14.dp).height(6.dp).clip(CircleShape), color = Teal, trackColor = Teal.copy(alpha = 0.15f), drawStopIndicator = {})
-                    Small("${sizeText((Tether.limit - used).coerceAtLeast(0))} left of ${sizeText(Tether.limit)}", Modifier.padding(top = 6.dp))
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(openBrowser, Modifier.weight(1f).height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal)) {
-                        Icon(Icons.Filled.Language, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("Open browser")
-                    }
-                    OutlinedButton({ Tether.stopUsing() }, Modifier.height(48.dp)) { Text("Stop") }
-                }
-            }
-        }
+        UsingHero(Tether.usingName, link?.let { Tether.via(it) }, Tether.rateDown, Tether.rateUp, Tether.history, Tether.sesDown.get() + Tether.sesUp.get(), Tether.limit, openBrowser) { Tether.stopUsing() }
         Spacer(Modifier.height(12.dp))
         val ctx = LocalContext.current
         val vpnAsk = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
             if (r.resultCode == android.app.Activity.RESULT_OK) NetVpn.start(ctx)
         }
         Group {
-            SettingRow(Icons.Filled.Apps, "Use in other apps", if (NetVpn.running) "${SharedApps.summary()} · on" else "Let other apps use this connection too", iconTint = Teal) {
+            SettingRow(Icons.Filled.PhoneAndroid, "Use it in my other apps", if (NetVpn.running) "On" else "Off", iconTint = Teal) {
                 Switch(NetVpn.running, { on ->
                     if (!on) NetVpn.stop(ctx)
                     else if (SharedApps.onlyChosen && SharedApps.chosen.isEmpty()) { toast(ctx, "Choose at least one app first"); chooseApps() }
@@ -132,128 +91,38 @@ private fun speed(b: Long) = when { b < 1024 -> "$b B/s"; b < 1_048_576 -> "${b 
             RowDivider()
             AllowedAppsRow(chooseApps)
             RowDivider()
-            SettingRow(Icons.Filled.DataSaverOn, "Data saver", "Pages load without pictures", iconTint = Teal) { Switch(Tether.dataSaver, { Tether.setSaver(it) }) }
+            SettingRow(Icons.Filled.DataSaverOn, "Data saver", null, iconTint = Teal) { Switch(Tether.dataSaver, { Tether.setSaver(it) }) }
         }
     } else {
-        Section("Nearby with internet")
         val list = Tether.hosts.values.sortedByDescending { it.seen }
-        if (list.isEmpty()) Empty(Icons.Filled.Language, "No one nearby has internet", "Devices show up here when they're connected to you and online.")
-        else Group {
-            list.forEachIndexed { i, h ->
-                if (i > 0) RowDivider(76.dp)
-                val link = Tether.bestLink(h.id)
-                val st = Tether.asks[h.id]
-                ListRow(h.name, listOfNotNull(h.net, link?.let { "via ${Tether.via(it)}" }).joinToString(" · "), leading = { Avatar(h.name, 46.dp, true) },
-                    subColor = when (st) { "declined", "busy", "offline" -> cs.error; else -> cs.onSurfaceVariant }) {
-                    when {
-                        st == "asking" -> Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Small("Waiting") }
-                        !h.open -> Small("Not sharing")
-                        else -> FilledTonalButton({ Tether.ask(h.id) }) { Text(if (st == null) "Ask" else "Ask again") }
-                    }
-                }
-                when (st) {
-                    "declined" -> Small("${h.name} said no", Modifier.padding(start = 76.dp, bottom = 10.dp), color = cs.error)
-                    "busy" -> Small("${h.name} isn't sharing right now", Modifier.padding(start = 76.dp, bottom = 10.dp), color = cs.error)
-                    "offline" -> Small("${h.name} lost their internet", Modifier.padding(start = 76.dp, bottom = 10.dp), color = cs.error)
-                }
-            }
+        if (list.isEmpty()) SoftCard { Empty(Icons.Filled.TravelExplore, "Looking for internet nearby", null) }
+        else {
+            GroupTitle("Online near you", Modifier.padding(start = 4.dp, top = 8.dp, bottom = 10.dp))
+            list.forEach { h -> HostCard(h.name, listOfNotNull(h.net, Tether.bestLink(h.id)?.let { "over ${Tether.via(it)}" }).joinToString(" · "), Tether.asks[h.id], h.open) { Tether.ask(h.id) } }
         }
         Spacer(Modifier.height(12.dp))
         Group { AllowedAppsRow(chooseApps) }
     }
-    UsageCard("Data you've used", Tether.usedToday(), Tether.usedMonth(), Tether.usedAll())
+    UsageStrip("Data you've used", Tether.usedToday(), Tether.usedMonth(), Tether.usedAll())
 }
 
-@Composable private fun AllowedAppsRow(open: () -> Unit) = SettingRow(Icons.Filled.Checklist, "Apps that can use it", SharedApps.summary(), open, iconTint = Teal)
+@Composable private fun AllowedAppsRow(open: () -> Unit) = ChosenRow("Which apps can use it", SharedApps.summary(), if (SharedApps.onlyChosen) SharedApps.chosen.toList() else emptyList(), open) { p, d -> com.network.app.guard.ui.AppIcon(p, d) }
 
 // ------------------------------------------------------------ sharing this phone's internet
 @Composable private fun ShareSide() {
-    val cs = MaterialTheme.colorScheme
     Tether.tick
     var net by remember { mutableStateOf(Tether.internet()) }
     LaunchedEffect(Unit) { while (true) { net = Tether.internet(); delay(3000) } }
     Spacer(Modifier.height(12.dp))
-    Group {
-        SettingRow(if (net != null) Icons.Filled.Language else Icons.Filled.CloudOff, if (net != null) "Your internet: $net" else "This phone is offline",
-            if (net != null) null else "Connect to Wi-Fi or mobile data to share", iconTint = if (net != null) Teal else cs.error) {}
-        RowDivider()
-        SettingRow(Icons.Filled.PersonAdd, "Let nearby devices ask", "You choose who can use it", iconTint = Teal) { Switch(Tether.allowRequests, { Tether.setAllow(it) }) }
-        RowDivider()
-        val ctx = LocalContext.current
-        SettingRow(Icons.Filled.Shield, "Save mobile data on this phone", "Choose which of your own apps can use it, with Data Guard", { com.network.app.guard.GuardActivity.open(ctx) }, iconTint = Teal)
-    }
+    ShareHero(net, Tether.allowRequests, Tether.guests.size, Tether.rateShared, Tether.sharedHistory) { Tether.setAllow(it) }
     if (Tether.guests.isNotEmpty()) {
-        Spacer(Modifier.height(12.dp))
-        Panel(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) { LiveMeter(Tether.rateShared, null, Tether.sharedHistory, Tether.sharedToday(), "shared today") }
-        }
+        GroupTitle("Using your internet", Modifier.padding(start = 4.dp, top = 24.dp, bottom = 10.dp))
+        Tether.guests.values.toList().forEach { g -> GuestCard(g.name, Tether.bestLink(g.id)?.let { Tether.via(it) }, g.rate, g.used(), g.limit) { Tether.stopGuest(g.id) } }
     }
-    Section("Using your internet")
-    if (Tether.guests.isEmpty()) Empty(Icons.Filled.Devices, "No one yet", "When someone nearby asks, you decide whether to let them.")
-    else Group {
-        Tether.guests.values.toList().forEachIndexed { i, g ->
-            if (i > 0) RowDivider(76.dp)
-            val link = Tether.bestLink(g.id)
-            ListRow(g.name, listOf(if (link != null) "via ${Tether.via(link)}" else "Not connected", speed(g.rate),
-                sizeText(g.used()) + if (g.limit > 0) " of ${sizeText(g.limit)}" else "").joinToString(" · "), leading = { Avatar(g.name, 46.dp, link != null) }) {
-                TextButton({ Tether.stopGuest(g.id) }) { Text("Stop", color = cs.error) }
-            }
-        }
-    }
-    UsageCard("Data you've shared", Tether.sharedToday(), Tether.sharedMonth(), Tether.sharedAll())
-}
-
-// ------------------------------------------------------------ pieces
-/** Big live speed, a one-minute graph and a running total. */
-@Composable private fun LiveMeter(down: Long, up: Long?, hist: List<Long>, total: Long, totalLabel: String) {
-    val cs = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.Bottom) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.ArrowDownward, null, Modifier.size(18.dp), tint = Teal)
-                Text(speed(down), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            }
-            if (up != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.ArrowUpward, null, Modifier.size(14.dp), tint = cs.onSurfaceVariant); Small(speed(up))
-            }
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(sizeText(total), style = MaterialTheme.typography.titleMedium)
-            Small(totalLabel)
-        }
-    }
-    Spark(hist, Modifier.fillMaxWidth().height(56.dp).padding(top = 10.dp))
-}
-
-@Composable private fun Spark(values: List<Long>, modifier: Modifier) {
-    val grid = MaterialTheme.colorScheme.outlineVariant
-    Canvas(modifier) {
-        drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height), 1f)
-        if (values.size < 2) return@Canvas
-        val n = 60; val peak = (values.maxOrNull() ?: 1L).coerceAtLeast(1024L).toFloat()
-        val dx = size.width / (n - 1); val start = n - values.size
-        val p = Path(); val fill = Path()
-        values.forEachIndexed { i, v ->
-            val x = (start + i) * dx; val y = size.height - (v / peak) * (size.height - 4f)
-            if (i == 0) { p.moveTo(x, y); fill.moveTo(x, size.height); fill.lineTo(x, y) } else { p.lineTo(x, y); fill.lineTo(x, y) }
-        }
-        fill.lineTo((start + values.size - 1) * dx, size.height); fill.close()
-        drawPath(fill, Brush.verticalGradient(listOf(Teal.copy(alpha = 0.28f), Teal.copy(alpha = 0f))))
-        drawPath(p, Teal, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
-    }
-}
-
-@Composable private fun UsageCard(title: String, today: Long, month: Long, all: Long) {
-    Section(title)
-    Group {
-        Row(Modifier.padding(vertical = 14.dp)) {
-            listOf("Today" to today, "This month" to month, "All time" to all).forEach { (l, v) ->
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(sizeText(v), style = MaterialTheme.typography.titleMedium); Small(l)
-                }
-            }
-        }
-    }
+    Spacer(Modifier.height(12.dp))
+    val ctx = LocalContext.current
+    Group { SettingRow(Icons.Filled.Shield, "Keep my own apps from using data", null, { com.network.app.guard.GuardActivity.open(ctx) }, iconTint = Teal) }
+    UsageStrip("Data you've shared", Tether.sharedToday(), Tether.sharedMonth(), Tether.sharedAll())
 }
 
 /** Shown anywhere in the app when someone asks to use this phone's internet. */

@@ -10,21 +10,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.network.app.GroupTitle
+import com.network.app.Header
+import com.network.app.Track
 import com.network.app.guard.Known
 import com.network.app.guard.GuardActivity
 import com.network.app.guard.MainModel
@@ -68,51 +64,44 @@ fun DetailScreen(model: MainModel, s: Settings, activity: GuardActivity, g: AppG
     val limit = Plan.limitOf(g, s.rules)
     var editLimit by remember { mutableStateOf(false) }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar({ Text(g.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
-        },
-    ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Panel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AppIcon(g.key, 48.dp)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text("Mobile data", fontWeight = FontWeight.SemiBold)
-                        Muted(decisionText(d, g, s.rules, now))
-                    }
-                    Switch(!d.isBlocked, { setAllowed(g, it) }, Modifier.semantics { contentDescription = "Allow ${g.label}" }, enabled = d != Decision.CORE && d != Decision.SELF && d != Decision.OVER_LIMIT)
-                }
-                Known.note(g.packages)?.let { Muted(it, Modifier.padding(top = 10.dp)) }
-                if (d == Decision.OVER_LIMIT) Muted("To use it again before the next billing cycle, allow it for a while or change its limit below.", Modifier.padding(top = 10.dp))
-                if (d.isBlocked) {
-                    Text("Allow for a while", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleSmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((label, min) in listOf("15 min" to 15L, "1 hour" to 60L, "4 hours" to 240L)) OutlinedButton({ model.allowFor(g, min * MINUTE) }) { Text(label) }
+    Column(Modifier.fillMaxSize()) {
+        Header("", null, back)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppHead(g.label, if (model.access) "${Format.bytes(model.cycleUse[g.uid]?.total ?: 0)} of mobile data this cycle" else decisionText(d, g, s.rules, now)) { AppIcon(g.key, it) }
+            if (d == Decision.CORE || d == Decision.SELF) Panel { Muted(decisionText(d, g, s.rules, now)) }
+            else {
+                AllowOrBlock(!d.isBlocked, d != Decision.OVER_LIMIT) { setAllowed(g, it) }
+                if (d.isBlocked) Panel {
+                    Text(if (d == Decision.OVER_LIMIT) decisionText(d, g, s.rules, now) else "Need it for a moment?", style = MaterialTheme.typography.titleMedium)
+                    Muted(if (d == Decision.OVER_LIMIT) "Allow it for a while, or change its limit below." else "Allow it for")
+                    FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((label, min) in listOf("15 min" to 15L, "1 hour" to 60L, "4 hours" to 240L)) FilledTonalButton({ model.allowFor(g, min * MINUTE) }) { Text(label) }
                     }
                 }
-                if (d == Decision.TEMP_ALLOWED) TextButton({ model.endTemporary(g) }) { Text("End now") }
-            }
-            if (d != Decision.CORE && d != Decision.SELF) Panel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Mobile data limit", fontWeight = FontWeight.SemiBold)
-                        Muted(if (limit == null) "None. Set one to block the app once it has used that much in a billing cycle." else "${Format.bytes(model.cycleUse[g.uid]?.total ?: 0)} of ${Format.bytes(limit)} used this billing cycle")
-                        if (limit != null && !model.access) Text("Not working: Usage access is off.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                if (d == Decision.TEMP_ALLOWED) Panel {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text(decisionText(d, g, s.rules, now), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); TextButton({ model.endTemporary(g) }) { Text("End now") } }
+                }
+                Panel {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Data limit", style = MaterialTheme.typography.titleMedium)
+                            Muted(if (limit == null) "None" else "${Format.bytes(limit)} each billing cycle")
+                        }
+                        FilledTonalButton({ editLimit = true }) { Text(if (limit == null) "Set" else "Change") }
                     }
-                    TextButton({ editLimit = true }) { Text(if (limit == null) "Set" else "Change") }
+                    if (limit != null && model.access) Track((model.cycleUse[g.uid]?.total ?: 0L).toFloat() / limit, if (d == Decision.OVER_LIMIT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, Modifier.padding(top = 14.dp))
+                    if (limit != null && !model.access) Text("Not working: Usage access is off.", Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            if (model.access) UsagePart(model, s, g)
-            else Notice("Usage access is needed", "Switch it on for Data Guard to see this app's data use.", "Open settings" to { activity.openUsageAccess() })
-            Panel {
-                Text(if (g.apps.size > 1) "These share one identity, so Android can only block or allow them together" else "Package", style = MaterialTheme.typography.titleSmall)
-                for (a in g.apps) Muted(if (g.apps.size > 1) "${a.label} (${a.pkg})" else a.pkg, Modifier.padding(top = 4.dp))
+            Known.note(g.packages)?.let { Notice("Good to know", it) }
+            if (model.access) UsagePart(model, s, g) else AskAccessCard { activity.openUsageAccess() }
+            Column(Modifier.padding(horizontal = 4.dp, vertical = 8.dp)) {
+                if (g.apps.size > 1) Muted("These belong together, so Android can only block or allow them as one:")
+                for (a in g.apps) Text(if (g.apps.size > 1) "${a.label} · ${a.pkg}" else a.pkg, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
-    if (editLimit) SizeDialog("Limit for ${g.label}", "Counts mobile data in the current billing cycle, including what is already used.", limit, { editLimit = false }) { model.setLimit(g, it); editLimit = false }
+    if (editLimit) SizeDialog("Limit for ${g.label}", "Per billing cycle", limit, { editLimit = false }) { model.setLimit(g, it); editLimit = false }
 }
 
 private class AppReport(val mobile: Usage, val wifi: Usage, val net: Net, val daily: List<Pair<LocalDate, Usage>>)
@@ -127,19 +116,17 @@ private fun UsagePart(model: MainModel, s: Settings, g: AppGroup) {
         fun of(n: Net) = model.repo.perUid(n, range)[g.uid] ?: Usage()
         AppReport(of(Net.MOBILE), of(Net.WIFI), net, if (range.days.size > 1) model.repo.dailyFor(net, g.uid, range) else emptyList())
     }
-    PeriodPicker(period, back, range) { p, b -> period = p; back = b }
+    GroupTitle("Data use", Modifier.padding(start = 4.dp, top = 12.dp))
     NetPicker(net) { net = it }
+    PeriodPicker(period, back, range) { p, b -> period = p; back = b }
     when (load) {
         is Load.Busy -> CircularProgressIndicator()
         is Load.Failed -> Notice("Couldn't read data use", load.why, "Try again" to { model.refresh() })
         is Load.Ready -> Panel {
             val r = load.value
             val u = if (r.net == Net.MOBILE) r.mobile else r.wifi
-            Text(Format.bytes(u.total), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-            Muted(if (r.net == Net.MOBILE) "of mobile data · ${Format.bytes(r.wifi.total)} over Wi-Fi" else "over Wi-Fi · ${Format.bytes(r.mobile.total)} of mobile data")
+            BigUse(u)
             Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                Labelled("Downloaded", Format.bytes(u.rx), LocalExtra.current.down)
-                Labelled("Uploaded", Format.bytes(u.tx), LocalExtra.current.up)
                 Labelled("While you used it", Format.bytes(u.foreground))
                 Labelled("In the background", Format.bytes(u.background))
             }

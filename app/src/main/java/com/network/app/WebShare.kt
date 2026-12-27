@@ -81,6 +81,7 @@ object WebShare {
         if (list.isEmpty()) { status = "Nothing to share. Pick a file or include the app"; return }
         items = list; downloads = 0; wifiQr = null; url = null; ssid = ""; pass = ""
         running = true; step2 = false; status = "Starting…"; val s = ++session; Net.updateQuiet()
+        onHotspot = false
         if (sameWifi) {
             val ip = wifiAddress()
             if (ip != null) serve(s, "", "", ip) else { stop(); status = "Connect to the Wi-Fi first, then try again" }
@@ -105,7 +106,14 @@ object WebShare {
         override fun onFailure(reason: Int) = fail()
     }
 
+    /** Others join this phone's own hotspot. Android doesn't tell apps its password, so there is no code for joining it. */
+    var onHotspot by mutableStateOf(false)
+        private set
+
     private fun p2pGroup(s: Int) {
+        val mine = if (Hotspot.on) Hotspot.address() ?: wifiAddress() else null
+        onHotspot = mine != null
+        if (mine != null) { serve(s, "", "", mine); return }        // leave the hotspot alone and use it
         if (!WifiDirect.permitted(Net.app) || !wifiOn(Net.app)) { fallbackHotspot(s); return }
         if (mgr == null) mgr = Net.app.getSystemService(WifiP2pManager::class.java)
         if (ch == null) ch = mgr?.initialize(Net.app, Looper.getMainLooper(), null)
@@ -335,7 +343,7 @@ object WebShare {
                     if (WebShare.many) Button({ WebShare.step2 = true }, Modifier.padding(top = 8.dp)) { Text("Everyone's joined: show step 2") }
                     else TextButton({ WebShare.step2 = true }) { Text("Not switching? Show step 2") }
                 } else {
-                    Text(if (wifi != null) "Step 2: scan to get the files" else "Be on the same Wi-Fi as me, then scan", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+                    Text(if (wifi != null) "Step 2: scan to get the files" else if (WebShare.onHotspot) "Connect to my hotspot, then scan" else "Be on the same Wi-Fi as me, then scan", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
                     QrBox(link)
                     Text(link, style = MaterialTheme.typography.bodySmall)
                     Text("Not loading? Stay on this Wi-Fi even if it says no internet, and turn mobile data off.",

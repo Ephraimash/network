@@ -14,29 +14,18 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.graphics.drawable.toBitmap
@@ -58,11 +47,13 @@ import java.util.zip.ZipOutputStream
  * and icon.png. Android's own installer can't open that, so [install] hands the parts to it together.
  */
 object AppShare {
-    class App(val pkg: String, val label: String, val version: String, val code: Long, val system: Boolean, val files: List<File>) { val size = files.sumOf { it.length() } }
+    class App(val pkg: String, val label: String, val version: String, val code: Long, val system: Boolean, val files: List<File>, val since: Long) { val size = files.sumOf { it.length() } }
     class Got(val file: File, val label: String, val pkg: String, val code: Long, val from: String, val icon: ImageBitmap?)
 
     /** What is happening before the transfer starts; empty when nothing is. */
     var preparing by mutableStateOf("")
+    /** Who the running transfer goes to. */
+    var toName by mutableStateOf("")
     /** The file being handed to Android's installer. */
     var installing by mutableStateOf<String?>(null)
     /** Apps arrived that haven't been looked at yet: the screen opens on them. */
@@ -82,7 +73,7 @@ object AppShare {
             val a = p.applicationInfo ?: return@mapNotNull null
             val files = (listOf(a.sourceDir) + (a.splitSourceDirs?.toList() ?: emptyList())).filterNotNull().map { File(it) }
             if (files.isEmpty() || files.any { !it.canRead() }) return@mapNotNull null
-            App(p.packageName, a.loadLabel(pm).toString().trim().ifEmpty { p.packageName }, p.versionName.orEmpty(), PackageInfoCompat.getLongVersionCode(p), a.flags and ApplicationInfo.FLAG_SYSTEM != 0, files)
+            App(p.packageName, a.loadLabel(pm).toString().trim().ifEmpty { p.packageName }, p.versionName.orEmpty(), PackageInfoCompat.getLongVersionCode(p), a.flags and ApplicationInfo.FLAG_SYSTEM != 0, files, p.firstInstallTime)
         }.sortedBy { it.label.lowercase() }
     }
 
@@ -196,64 +187,54 @@ class AppInstallResult : BroadcastReceiver() {
     var got by remember { mutableStateOf(AppShare.fresh) }
     LaunchedEffect(got, AppShare.fresh) { if (got) AppShare.fresh = false }
     Column(Modifier.fillMaxSize()) {
-        Header("Send apps", "To anyone connected to you", back)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-            SegmentedButton(!got, { got = false }, SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("On this phone") }
-            SegmentedButton(got, { got = true }, SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("Received"); if (AppShare.fresh) { Spacer(Modifier.width(6.dp)); Badge() } }
-        }
-        HighSpeedCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Header("Send apps", null, back)
+        PillTabs(listOf("On this phone", if (AppShare.fresh) "Received •" else "Received"), if (got) 1 else 0, Modifier.padding(horizontal = 16.dp)) { got = it == 1 }
         if (got) ReceivedApps() else PickApps()
     }
 }
 
+/** The transfer that is running or has just ended. */
+@Composable private fun Moving() {
+    rv(); val who = AppShare.toName.ifEmpty { "them" }
+    val x = Net.xfers.values.lastOrNull { it.optBoolean("hs") && it.optString("state") == "active" }
+    val done = HighSpeed.status == "Transfer complete"
+    when {
+        AppShare.preparing.isNotEmpty() -> Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp); Text(AppShare.preparing, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleMedium) }
+        HighSpeed.busy -> MovingTray(x?.optString("name")?.substringBeforeLast('.') ?: HighSpeed.status, x?.optString("note") ?: "Keep the phones close", x?.let { it.optInt("pct") / 100f }, null, "Cancel") { HighSpeed.cancel() }
+        else -> MovingTray(if (done) "All done" else "It didn't go through", if (done) "Transferred with $who" else HighSpeed.status, null, done, if (done) "Done" else "OK") { HighSpeed.status = "" }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ColumnScope.PickApps() {
     rv(); val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme; val gate = LocalNeeds.current
     var apps by remember { mutableStateOf<List<AppShare.App>?>(null) }
-    var picked by remember { mutableStateOf(setOf<String>()) }
+    var picked by remember { mutableStateOf(listOf<String>()) }          // in the order they were tapped
     var query by remember { mutableStateOf("") }; var system by remember { mutableStateOf(false) }; var who by remember { mutableStateOf(false) }
     LaunchedEffect(AppShare.tick) { apps = withContext(Dispatchers.IO) { try { AppShare.installed(ctx) } catch (_: Exception) { emptyList() } } }
-    val q = query.trim()
-    val shown = apps.orEmpty().filter { (system || !it.system || q.isNotEmpty()) && (q.isEmpty() || it.label.contains(q, true)) }
-    val chosen = apps.orEmpty().filter { it.pkg in picked }
-    val note = AppShare.preparing.ifEmpty { if (HighSpeed.busy) "" else HighSpeed.status }
-    if (note.isNotEmpty()) Small(note, Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(14.dp), placeholder = { Text("Search apps") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
-            trailingIcon = if (query.isEmpty()) null else ({ IconButton({ query = "" }) { Icon(Icons.Filled.Close, "Clear search") } }))
-        Spacer(Modifier.width(8.dp)); FilterChip(system, { system = !system }, { Text("System") })
-    }
-    if (apps == null) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
-    else LazyVerticalGrid(GridCells.Adaptive(88.dp), Modifier.weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(shown, key = { it.pkg }) { a ->
-            val on = a.pkg in picked
-            Column(Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) cs.primaryContainer else cs.background).clickable { picked = if (on) picked - a.pkg else picked + a.pkg }.padding(horizontal = 4.dp, vertical = 10.dp).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(64.dp)) {
-                    Box(Modifier.align(Alignment.Center)) { AppIcon(a.pkg, 54.dp) }
-                    if (on) Icon(Icons.Filled.CheckCircle, "Chosen", Modifier.align(Alignment.TopEnd).size(22.dp).clip(CircleShape).background(cs.surface), tint = cs.primary)
-                }
-                Text(a.label, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                Text(sizeText(a.size), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-            }
+    val q = query.trim(); val list = apps
+    fun item(a: AppShare.App) = PickItem(a.pkg, a.label, a.size)
+    val shown = remember(list, q, system) { list.orEmpty().filter { (system || !it.system || q.isNotEmpty()) && (q.isEmpty() || it.label.contains(q, true)) }.map(::item) }
+    val recent = remember(list, q) { if (q.isNotEmpty()) emptyList() else list.orEmpty().filter { !it.system && it.pkg != ctx.packageName }.sortedByDescending { it.since }.take(4).map(::item) }
+    val chosen = picked.mapNotNull { p -> list?.firstOrNull { it.pkg == p } }
+    LaunchedEffect(Unit) { if (!HighSpeed.busy) HighSpeed.status = "" }       // how some earlier transfer went doesn't belong here
+    val toggle = { p: String -> if (!HighSpeed.busy) HighSpeed.status = ""; picked = if (p in picked) picked - p else picked + p }
+    SearchPill(query, "Search ${if (list == null) "" else "${shown.size} "}apps", Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) { query = it }
+    if (list == null) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
+    else AppGrid(recent, shown, picked.toSet(), toggle, Modifier.weight(1f), footer = {
+        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (shown.isEmpty()) Small("No app matches \"$q\"")
+            if (q.isEmpty()) TextButton({ system = !system }) { Text(if (system) "Hide Android's own apps" else "Show Android's own apps") }
         }
-    }
-    Surface(color = cs.surface) {
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(if (chosen.isEmpty()) "Tap the apps to send" else "${chosen.size} app${if (chosen.size == 1) "" else "s"}", fontWeight = FontWeight.SemiBold)
-                if (chosen.isNotEmpty()) Small(sizeText(chosen.sumOf { it.size }))
-            }
-            if (chosen.isNotEmpty()) TextButton({ picked = emptySet() }) { Text("Clear") }
-            Button({ who = true }, Modifier.height(48.dp), enabled = chosen.isNotEmpty() && !HighSpeed.busy && AppShare.preparing.isEmpty()) { Icon(Icons.Filled.Send, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Send") }
+    }) { p, d -> AppIcon(p, d) }
+    if (AppShare.preparing.isNotEmpty() || HighSpeed.busy || HighSpeed.status.isNotEmpty()) Moving()
+    else if (chosen.isNotEmpty()) SendTray(chosen.map(::item), toggle, { picked = emptyList() }, { who = true }) { p, d -> AppIcon(p, d) }
+    if (who) ModalBottomSheet({ who = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surface) {
+        WhoSheet(if (chosen.size == 1) chosen[0].label else "these ${chosen.size} apps", Mesh.reachable().map { (id, p) -> Person(id, p.first, p.second <= 1) }) { p ->
+            val l = chosen; who = false
+            val run = { AppShare.toName = p.name; AppShare.send(p.id, l); picked = emptyList() }
+            if (Net.near(p.id) && !wifiUsable(ctx)) run() else gate.ask(listOf(Need.WIFI), "Turn on Wi-Fi to send fast") { run() }
         }
-    }
-    if (who) {
-        val people = Mesh.reachable()
-        fun go(id: String) { val l = chosen; who = false; val run = { AppShare.send(id, l); picked = emptySet() }; if (!wifiOn(ctx) && Net.near(id)) run() else gate.ask(listOf(Need.WIFI), "Turn on Wi-Fi to send fast") { run() } }
-        AlertDialog(onDismissRequest = { who = false }, title = { Text("Send to") }, text = {
-            if (people.isEmpty()) Text("Nobody is connected. People show up here when they're nearby with Network open.")
-            else LazyColumn { items(people.entries.toList(), key = { it.key }) { (id, p) -> ListRow(p.first, if (p.second <= 1) "Nearby" else "Through others", { go(id) }, leading = { Avatar(p.first, 40.dp, true) }) } }
-        }, confirmButton = {}, dismissButton = { TextButton({ who = false }) { Text("Cancel") } })
     }
 }
 
@@ -264,21 +245,19 @@ class AppInstallResult : BroadcastReceiver() {
     LaunchedEffect(AppShare.tick, count, Needs.tick) { val r = Net.received.toList(); list = withContext(Dispatchers.IO) { AppShare.received(ctx, r) } }
     val l = list
     if (l == null) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
-    else if (l.isEmpty()) Empty(Icons.Filled.Apps, "No apps yet", "Apps people send you show up here, ready to install.")
-    else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+    else if (l.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { Empty(Icons.Filled.Apps, "No apps yet", null) }
+    else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(l, key = { it.file.path }) { a ->
             // what is installed now: nothing, something older, or this version (or a newer one)
             val have = remember(a, AppShare.tick, Needs.tick) { if (a.pkg.isEmpty()) null else try { PackageInfoCompat.getLongVersionCode(ctx.packageManager.getPackageInfo(a.pkg, 0)) } catch (_: Exception) { null } }
-            val open = if (have != null && have >= a.code) ctx.packageManager.getLaunchIntentForPackage(a.pkg) else null
-            ListRow(a.label, listOf(sizeText(a.file.length()), if (a.from.isEmpty()) "" else "from ${a.from}").filter { it.isNotEmpty() }.joinToString(" · "), leading = {
-                if (a.icon != null) Image(a.icon, null, Modifier.size(46.dp)) else IconTile(Icons.Filled.Android, cs.primaryContainer, cs.primary, 46.dp)
-            }) {
-                when {
-                    AppShare.installing == a.file.path -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                    have != null && have >= a.code -> if (open != null) OutlinedButton({ try { ctx.startActivity(open) } catch (_: Exception) {} }) { Text("Open") } else Small("Installed")
-                    else -> Button({ AppShare.install(ctx, a.file) }, enabled = AppShare.installing == null) { Text(if (have != null) "Update" else "Install") }
-                }
+            val current = have != null && have >= a.code
+            val open = if (current) ctx.packageManager.getLaunchIntentForPackage(a.pkg) else null
+            GotCard(a.label, listOf(if (a.from.isEmpty()) "" else "From ${a.from}", sizeText(a.file.length())).filter { it.isNotEmpty() }.joinToString(" · "),
+                if (current) (if (open != null) "Open" else null) else if (have != null) "Update" else "Install", !current, AppShare.installing == a.file.path, current || AppShare.installing == null,
+                { if (current) try { ctx.startActivity(open) } catch (_: Exception) {} else AppShare.install(ctx, a.file) }) {
+                if (a.icon != null) Image(a.icon, null, Modifier.size(56.dp)) else IconTile(Icons.Filled.Android, cs.primaryContainer, cs.primary, 56.dp)
             }
         }
     }
+    if (HighSpeed.busy) Moving()
 }

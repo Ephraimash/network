@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Only hears taps and short "Copied" messages. It can't read the screen. See CopyWatch.kt -->
-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeViewClicked|typeNotificationStateChanged|typeAnnouncement"
-    android:accessibilityFeedbackType="feedbackGeneric"
-    android:canRetrieveWindowContent="false"
-    android:description="@string/copy_watch_about"
-    android:settingsActivity="com.network.app.MainActivity" />

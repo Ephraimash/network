@@ -151,6 +151,7 @@ object Cast {
     }
     /** No shared network: open one. The PC joins it with the name and password it gets over the mesh. */
     private fun ownWifi(s: String) {
+        if (Hotspot.on) { end("Connect the PC to this phone's hotspot, then try again"); return }
         status = "Opening a Wi-Fi link for $who…"; val before = addresses().toSet()
         fun failed() { if (sid == s) end("Couldn't open a Wi-Fi link. Connect both to the same Wi-Fi, or turn on this phone's hotspot and connect the PC to it, then try again") }
         try {

@@ -37,7 +37,7 @@ import com.google.android.gms.location.Priority
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Something a feature needs switched on (or, for the hotspot, off). */
+/** Something a feature needs switched on. */
 enum class Need(val title: String, val icon: ImageVector) {
     NEARBY("Allow nearby devices", Icons.Filled.NearMe),
     BLUETOOTH("Turn on Bluetooth", Icons.Filled.Bluetooth),
@@ -45,7 +45,6 @@ enum class Need(val title: String, val icon: ImageVector) {
     LOCATION("Turn on location", Icons.Filled.LocationOn),
     MIC("Allow the microphone", Icons.Filled.Mic),
     FILES("Allow access to files", Icons.Filled.Folder),
-    NO_HOTSPOT("Turn off hotspot", Icons.Filled.WifiTethering),
 }
 
 object Needs {
@@ -53,26 +52,21 @@ object Needs {
     var tick by mutableIntStateOf(0)
     private fun granted(c: Context, p: String) = ContextCompat.checkSelfPermission(c, p) == PackageManager.PERMISSION_GRANTED
     fun radioPerms(c: Context) = missing(c).none { it != Manifest.permission.POST_NOTIFICATIONS && it != Manifest.permission.WRITE_EXTERNAL_STORAGE }
-    fun hotspotOn(c: Context): Boolean = try {
-        val wm = c.applicationContext.getSystemService(WifiManager::class.java)
-        wm.javaClass.getDeclaredMethod("isWifiApEnabled").apply { isAccessible = true }.invoke(wm) as Boolean
-    } catch (_: Throwable) { false }
 
     fun met(c: Context, n: Need): Boolean = when (n) {
         Need.NEARBY -> radioPerms(c)
         Need.BLUETOOTH -> Net.btOn()
-        Need.WIFI -> wifiOn(c)
+        Need.WIFI -> wifiUsable(c)
         Need.LOCATION -> locOn(c)
         Need.MIC -> granted(c, Manifest.permission.RECORD_AUDIO)
         Need.FILES -> rootOk()
-        Need.NO_HOTSPOT -> !hotspotOn(c)
     }
     fun unmet(c: Context, l: List<Need>) = l.filter { !met(c, it) }
 
     /** What finding people needs. */
     val core = listOf(Need.NEARBY, Need.BLUETOOTH, Need.LOCATION)
     /** What a direct Wi-Fi link (Wi-Fi Direct, fast transfers) needs on this Android version. */
-    fun direct(): List<Need> = listOf(Need.NEARBY, Need.WIFI) + (if (Build.VERSION.SDK_INT < 33) listOf(Need.LOCATION) else emptyList()) + Need.NO_HOTSPOT
+    fun direct(): List<Need> = listOf(Need.NEARBY, Need.WIFI) + (if (Build.VERSION.SDK_INT < 33) listOf(Need.LOCATION) else emptyList())
 }
 
 /** Ask for [needs]; [then] runs once they're all met (straight away if they already are). */
@@ -145,7 +139,6 @@ private var askedMic = false
             Need.FILES ->
                 if (Build.VERSION.SDK_INT >= 30) open(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + ctx.packageName)), Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 else one.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            Need.NO_HOTSPOT -> open(Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"), Intent(Settings.ACTION_WIRELESS_SETTINGS))
         }
     }
 
@@ -174,7 +167,7 @@ private var askedMic = false
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconTile(n.icon, cs.primaryContainer, cs.primary, 40.dp); Spacer(Modifier.width(14.dp))
                     Text(n.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    TextButton({ chain = false; fix(n) }) { Text(if (n == Need.NO_HOTSPOT) "Open" else if (n == Need.NEARBY || n == Need.MIC || n == Need.FILES) "Allow" else "Turn on") }
+                    TextButton({ chain = false; fix(n) }) { Text(if (n == Need.NEARBY || n == Need.MIC || n == Need.FILES) "Allow" else "Turn on") }
                 }
             }
             Spacer(Modifier.height(16.dp))

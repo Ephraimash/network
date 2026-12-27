@@ -134,6 +134,7 @@ object HighSpeed {
                     // no Wi-Fi on one side: go over the Bluetooth / Nearby link straight away
                     canBt && (!o.optBoolean("wifi", true) || (!wifiOn(Net.app) && addresses().isEmpty())) -> startBt(s)
                     o.optBoolean("pc") -> serve(s, "", "")      // a PC can't join a Wi-Fi Direct group: use the shared network
+                    o.optBoolean("hotspot") -> serve(s, "", "") // neither can a phone running its hotspot: over that if we are on it, else Bluetooth
                     else -> host(s)
                 }
             }
@@ -147,7 +148,7 @@ object HighSpeed {
         val of = offer ?: return; offer = null
         if (busy) return
         chat = of.chat; update = of.update; peerName = of.name; begin(of.sid, of.from, false); btLeft = of.files; status = "Waiting for the sender…"
-        tell(of.from, "yes", of.sid, JSONObject().put("wifi", wifiOn(Net.app)).put("bt", true)); timeout(of.sid, 45_000, "The sender didn't start")
+        tell(of.from, "yes", of.sid, JSONObject().put("wifi", wifiUsable(Net.app)).put("hotspot", Hotspot.on).put("bt", true)); timeout(of.sid, 45_000, "The sender didn't start")
     }
     fun decline() { offer?.let { tell(it.from, "no", it.sid) }; offer = null }
     fun cancel() = finish(sid, "Cancelled")
@@ -165,7 +166,7 @@ object HighSpeed {
     private const val DONE = "Transfer complete"
 
     private fun p2p(): Boolean {
-        if (Build.VERSION.SDK_INT < 29 || !WifiDirect.permitted(Net.app) || !wifiOn(Net.app)) return false
+        if (Build.VERSION.SDK_INT < 29 || !WifiDirect.permitted(Net.app) || !wifiOn(Net.app) || Hotspot.on) return false
         if (mgr == null) mgr = Net.app.getSystemService(WifiP2pManager::class.java)
         if (ch == null) ch = mgr?.initialize(Net.app, Looper.getMainLooper(), null)
         return ch != null
@@ -355,7 +356,7 @@ object HighSpeed {
     AlertDialog(onDismissRequest = {}, icon = { Icon(Icons.Filled.Bolt, null) }, title = { Text("${o.name} wants to send you files") },
         text = { Text("${o.files} file${if (o.files == 1) "" else "s"} · ${sizeText(o.bytes)}") },
         confirmButton = {
-            if (wifiOn(LocalContext.current)) TextButton({ HighSpeed.accept() }) { Text("Accept") }
+            if (wifiUsable(LocalContext.current)) TextButton({ HighSpeed.accept() }) { Text("Accept") }
             else Row {
                 TextButton({ HighSpeed.accept() }) { Text("Use Bluetooth") }                       // slower, but works without Wi-Fi
                 TextButton({ gate.ask(listOf(Need.WIFI), "Turn on Wi-Fi for a faster transfer") { HighSpeed.accept() } }) { Text("Turn on Wi-Fi") }

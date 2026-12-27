@@ -176,6 +176,7 @@ object Net : LanHost, MeshHost {
         if (myName.isBlank()) return
         if (!started) {
             started = true
+            Hotspot.start(app)
             WifiDirect.holdLocks(app)
             Lan.start(this)   // Wi-Fi / hotspot link, also used to talk to the PC app
             Mesh.start(this)  // routes messages and calls through other people's devices
@@ -191,6 +192,13 @@ object Net : LanHost, MeshHost {
         Bt.start(app)     // Bluetooth link: reaches phones and PCs that are not on the same Wi-Fi
         Ble.start(app)    // Bluetooth LE beacon + background search (keeps listening with the Bluetooth toggle off where Android allows)
         startAdv(); startDisc()
+    }
+    /** The hotspot went on or off: Wi-Fi Direct and Aware step aside or come back, and Nearby is told whether it may touch the Wi-Fi. */
+    fun hotspotChanged() {
+        WifiDirect.hotspot(); Aware.hotspot()
+        if (!Hotspot.on) { WifiDirect.start(app); Aware.start(app) }
+        if (!Lan.quiet) restart()
+        ver++
     }
     fun restart() {
         if (!started || !radios) return
@@ -218,7 +226,7 @@ object Net : LanHost, MeshHost {
         h.postDelayed(this, 30000)
     } }
     private fun startAdv() {
-        cc.startAdvertising("$myId|$myName", SID, connLife, AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build())
+        cc.startAdvertising("$myId|$myName", SID, connLife, AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).apply { if (Hotspot.on) setConnectionType(ConnectionType.NON_DISRUPTIVE) }.build())
             .addOnSuccessListener { advOk = true; status = "Searching for people nearby"; NLog.add("Bluetooth: advertising started"); ver++ }
             .addOnFailureListener { if (already(it, ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING)) advOk = true else { advOk = false; status = "Can't be found: ${it.message}"; NLog.add("Bluetooth: advertising FAILED: ${it.message}"); ver++ } }
     }
@@ -248,7 +256,7 @@ object Net : LanHost, MeshHost {
     }
     private fun request(id: String) {
         NLog.add("Bluetooth: connecting to ${seen[id]}"); lastRequest = System.currentTimeMillis()
-        cc.requestConnection("$myId|$myName", id, connLife).addOnFailureListener { status = "Connect failed: ${it.message}"; NLog.add("Bluetooth: connect request FAILED: ${it.message}"); ver++; retry(id) }
+        cc.requestConnection("$myId|$myName", id, connLife, ConnectionOptions.Builder().apply { if (Hotspot.on) setConnectionType(ConnectionType.NON_DISRUPTIVE) }.build()).addOnFailureListener { status = "Connect failed: ${it.message}"; NLog.add("Bluetooth: connect request FAILED: ${it.message}"); ver++; retry(id) }
     }
     private fun retry(id: String) {      // try again soon while the device is still around: 2 s, 4 s, 8 s ... at most 30 s
         val n0 = (retries[id] ?: 0) + 1; retries[id] = n0

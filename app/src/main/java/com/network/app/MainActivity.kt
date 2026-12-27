@@ -216,7 +216,7 @@ private val tabs = listOf(NavTab("Chats", Icons.AutoMirrored.Filled.Chat), NavTa
         !locOn(ctx) -> Triple(Icons.Filled.LocationOff, "Location is off", Need.LOCATION)
         // Nearby can often switch the radios on by itself, so these only show when nobody is reachable
         Mesh.reachable().isNotEmpty() -> null
-        !Net.btOn() && !wifiOn(ctx) -> Triple(Icons.Filled.BluetoothDisabled, "Bluetooth and Wi-Fi are off", Need.BLUETOOTH)
+        !Net.btOn() && !wifiUsable(ctx) -> Triple(Icons.Filled.BluetoothDisabled, "Bluetooth and Wi-Fi are off", Need.BLUETOOTH)
         !Net.btOn() -> Triple(Icons.Filled.BluetoothDisabled, "Bluetooth is off", Need.BLUETOOTH)
         else -> null
     }
@@ -769,14 +769,14 @@ private val extraApps = listOf(
     ExtraApp("status", "Status saver", "Save WhatsApp and WhatsApp Business statuses", R.drawable.ic_app_status),
     ExtraApp("cast", "Show on a PC", "Play something here and watch it on your computer", R.drawable.ic_app_cast),
     ExtraApp("net", "Internet sharing", "Browse with a nearby device's internet, or share yours", R.drawable.ic_app_internet),
-    ExtraApp("guard", "Data Guard", "Choose which apps can use mobile data, and see where it goes", R.drawable.ic_app_guard))
+    ExtraApp("guard", "Data Guard", "Control which apps use mobile data", R.drawable.ic_app_guard))
 
 @Composable fun ExtrasTab(open: (String) -> Unit) {
     rv(); val cs = MaterialTheme.colorScheme
     val reach = Mesh.reachable().size
     fun sub(k: String) = when (k) {
         "fast" -> "Send big files straight to another phone over Wi-Fi"
-        "apps" -> "Pick apps on this phone and send them to someone near you"
+        "apps" -> "Send installed apps"
         "calls" -> if (reach > 0) "$reach ${if (reach == 1) "person" else "people"} you can call now" else "Talk to anyone connected, even through others"
         "media" -> "Play audio on everyone's phone at once"
         "web" -> "Give the app or files to any phone with a QR code"
@@ -862,12 +862,13 @@ private val extraApps = listOf(
                     if (bt) Icon(Icons.Filled.CheckCircle, "On", tint = Online) else Button({ gate.fix(Need.BLUETOOTH) }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("Turn on") }
                 }
                 RowDivider()
-                SettingRow(if (wifi) Icons.Filled.Wifi else Icons.Filled.WifiOff, "Wi-Fi", if (wifi) "On" else "Off · faster transfers need it") {
-                    if (wifi) Icon(Icons.Filled.CheckCircle, "On", tint = Online) else Button({ gate.fix(Need.WIFI) }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("Turn on") }
+                SettingRow(if (wifi) Icons.Filled.Wifi else Icons.Filled.WifiOff, "Wi-Fi", if (wifi) "On" else if (Hotspot.on) "Your hotspot is on, and Network uses that" else "Off · faster transfers need it") {
+                    if (wifi || Hotspot.on) Icon(Icons.Filled.CheckCircle, "On", tint = Online) else Button({ gate.fix(Need.WIFI) }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("Turn on") }
                 }
                 RowDivider()
                 SettingRow(Icons.Filled.WifiTethering, "Wi-Fi Direct", when {
                     !WifiDirect.enabled -> "Off"
+                    Hotspot.on -> "Resting while your hotspot is on"
                     WifiDirect.waiting() -> "Connecting to phones nearby…"
                     WifiDirect.inGroup -> "Connected"
                     !wifi -> "Needs Wi-Fi"

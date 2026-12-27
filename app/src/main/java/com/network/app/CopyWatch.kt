@@ -1,13 +1,15 @@
 package com.network.app
 
-import android.accessibilityservice.AccessibilityService
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -16,13 +18,14 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.accessibility.AccessibilityEvent
 import android.view.textclassifier.TextClassifier
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -31,76 +34,93 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 
 /**
- * Offers to download a video when its link is copied in any app. Off until the person switches it on.
+ * Offers to download a video when its link is copied in any app. Needs only the "display over other apps" permission.
  *
- * Since Android 10 an app may only read the clipboard while one of its windows has the focus, and it isn't told about copies made elsewhere, so an
- * ordinary background service can't do this. An accessibility service can: it hears that "Copy link" was tapped or that "Copied" was shown,
- * and may put a window over other apps. After a copy, an invisible 1-pixel window takes the focus for an instant, the clipboard is read
- * and the window goes away. Nothing runs between copies. The service can't read the screen (canRetrieveWindowContent is false), and
- * a copied text that isn't a video link is dropped at once.
+ * Android lets an app read the clipboard while one of its windows has the focus, and doesn't tell it about copies made elsewhere. So a
+ * 1-pixel overlay hears that the screen was touched (never where or what). Once the finger has been still for a moment it takes the
+ * focus for an instant and checks whether something new was copied. If that is a video link, a floating card opens with the link in it.
  */
-class CopyWatchService : AccessibilityService() {
+class CopyWatchService : Service() {
     private val h = Handler(Looper.getMainLooper())
     private val wm get() = getSystemService(WindowManager::class.java)
+    private var sensor: View? = null
     private var probe: View? = null
     private var card: View? = null
     private var lastStamp = 0L
-    private var tries = 0
+    private var started = 0L
+    private var asked = false
     private val check = Runnable { look() }
-    private val dropProbe = Runnable { endProbe(false) }
+    private val dropProbe = Runnable { endProbe() }
     private val hideCard = Runnable { hide() }
 
-    override fun onServiceConnected() { Net.init(this); SocialDownloader.load(this); CopyWatch.service = this; CopyWatch.on = true }
-    override fun onInterrupt() {}
-    override fun onUnbind(i: Intent?): Boolean { shut(); return super.onUnbind(i) }
-    override fun onDestroy() { shut(); super.onDestroy() }
-    private fun shut() {
-        h.removeCallbacksAndMessages(null); drop(probe); probe = null; drop(card); card = null
-        if (CopyWatch.service === this) { CopyWatch.service = null; CopyWatch.on = false }
+    override fun onBind(i: Intent?): IBinder? = null
+    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        try { ServiceCompat.startForeground(this, 7010, note(), if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0) }
+        catch (_: Exception) { stopSelf(); return START_NOT_STICKY }
+        if (!CopyWatch.on || !CopyWatch.allowed(this)) { stopSelf(); return START_NOT_STICKY }
+        if (sensor == null) { Net.init(this); SocialDownloader.load(this); started = System.currentTimeMillis(); listen() }
+        if (i?.action == CHECK) { lastStamp = 0; started = 0; asked = true; h.postDelayed(check, 500) }                  // the notification was tapped: whatever is copied now
+        return START_STICKY
     }
+    override fun onDestroy() { h.removeCallbacksAndMessages(null); drop(sensor); drop(probe); drop(card); sensor = null; probe = null; card = null; super.onDestroy() }
     private fun drop(v: View?) { if (v != null) try { wm.removeViewImmediate(v) } catch (_: Exception) {} }
 
-    override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        e ?: return
-        // of the notifications only the short "Copied" messages apps show matter
-        if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && e.className?.contains("Toast") != true) return
-        val said = e.text.joinToString(" ") + " " + (e.contentDescription ?: "")
-        if (said.length > 100 || !CopyWatch.saysCopy(said)) return
-        tries = 2; h.removeCallbacks(check); h.postDelayed(check, 400)      // a moment for the app to fill the clipboard
+    private fun note(): Notification {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("copy", "Copied links", NotificationManager.IMPORTANCE_MIN))
+        val tap = PendingIntent.getService(this, 1, Intent(this, CopyWatchService::class.java).setAction(CHECK), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, "copy").setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Watching for copied links").setContentText("Tap to check now")
+            .setContentIntent(tap).setOngoing(true).setShowWhen(false).setPriority(NotificationCompat.PRIORITY_MIN).build()
+    }
+
+    private fun window(size: Int, flags: Int) = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
+
+    private fun listen() {
+        val v = View(this)
+        v.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) touched(); false }
+        try {
+            wm.addView(v, window(1, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)); sensor = v
+        } catch (_: Exception) { stopSelf() }
+    }
+    private fun touched() {
+        // sideways is where games and full-screen videos are, and some of those pause when they lose the focus
+        if (Net.uiVisible || resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) return
+        h.removeCallbacks(check); h.postDelayed(check, 600); h.postDelayed(check, 2200)      // the second for apps that shorten the link online first
     }
 
     /** Takes the focus for an instant. The keyboard stays as it is, and touches go to the app underneath. */
     private fun look() {
         if (probe != null) return
-        tries--
         val v = object : View(this) {
-            override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (has && probe === this) { val found = read(); h.post { endProbe(found) } } }
+            override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (has && probe === this) h.post { attempt(this, 4) } }
         }
-        val p = WindowManager.LayoutParams(1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM, PixelFormat.TRANSLUCENT)
-        p.gravity = Gravity.TOP or Gravity.START; p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+        val p = window(1, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
         probe = v
-        try { wm.addView(v, p); h.postDelayed(dropProbe, 600) } catch (_: Exception) { probe = null }
+        try { wm.addView(v, p); h.postDelayed(dropProbe, 700) } catch (_: Exception) { probe = null }
     }
-    private fun endProbe(found: Boolean) {
-        h.removeCallbacks(dropProbe); drop(probe ?: return); probe = null
-        if (!found && tries > 0) { h.removeCallbacks(check); h.postDelayed(check, 1200) }     // some apps shorten the link online before copying it
-    }
+    /** Android's clipboard can learn about the new focus a moment later than the window does. */
+    private fun attempt(v: View, left: Int) { if (probe !== v) return; if (read() || left == 0) endProbe() else h.postDelayed({ attempt(v, left - 1) }, 50) }
+    private fun endProbe() { h.removeCallbacks(dropProbe); drop(probe ?: return); probe = null }
 
-    /** True if something new was on the clipboard, whether or not it was a video link. */
+    /** True once the clipboard could be looked at, whether or not it holds a new video link. */
     private fun read(): Boolean = try {
         val cm = getSystemService(ClipboardManager::class.java); val d = cm.primaryClipDescription
-        if (d == null || d.timestamp == lastStamp || System.currentTimeMillis() - d.timestamp > 15000) false
+        if (d == null) false
+        else if (d.timestamp == lastStamp || d.timestamp < started) true
         else {
             lastStamp = d.timestamp
             // The description can be read without Android's "pasted from your clipboard" message, so plain text and passwords are left alone here
             if (!secret(d) && mayHoldLink(d)) {
                 val i = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-                CopyWatch.videoLink((i?.text ?: i?.uri)?.toString().orEmpty().take(4000))?.let { u -> h.post { offer(u) } }
+                val u = CopyWatch.videoLink((i?.text ?: i?.uri)?.toString().orEmpty().take(4000))
+                if (u != null) h.post { offer(u) } else if (asked) h.post { toast(this, "No video link copied") }
             }
+            asked = false
             true
         }
     } catch (_: Exception) { false }
@@ -115,32 +135,33 @@ class CopyWatchService : AccessibilityService() {
         h.removeCallbacks(hideCard); drop(card); card = null
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val ink = Color.parseColor(if (dark) "#E8ECF3" else "#0F172A"); val soft = Color.parseColor(if (dark) "#9AA6BA" else "#5F6B7E"); val blue = Color.parseColor(if (dark) "#8FAEFF" else "#2952CC")
-        val title = TextView(this).apply { text = "Download this video?"; setTextColor(ink); textSize = 15f; typeface = Typeface.DEFAULT_BOLD; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        val sub = TextView(this).apply { text = listOf(CopyWatch.site(url), SocialDownloader.qualities.firstOrNull { it.first == SocialDownloader.quality }?.second.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
-            setTextColor(soft); textSize = 13f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val title = TextView(this).apply { text = "Download from ${CopyWatch.site(url)}?"; setTextColor(ink); textSize = 15f; typeface = Typeface.DEFAULT_BOLD; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val field = TextView(this).apply { text = url.removePrefix("https://").removePrefix("http://").removePrefix("www."); setTextColor(soft); textSize = 13f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            background = round(Color.parseColor(if (dark) "#0F1420" else "#EEF0F4"), 12); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), 0, dp(12), 0) }
         val yes = TextView(this).apply { text = "Download"; setTextColor(if (dark) Color.parseColor("#0B1F55") else Color.WHITE); textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             background = round(blue, 20); setPadding(dp(16), 0, dp(16), 0); minHeight = dp(40); isClickable = true }
         val no = ImageView(this).apply { setImageResource(android.R.drawable.ic_menu_close_clear_cancel); setColorFilter(soft); contentDescription = "Not now"; scaleType = ImageView.ScaleType.CENTER_INSIDE; setPadding(dp(10), dp(10), dp(10), dp(10)) }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(title, LinearLayout.LayoutParams(0, -2, 1f)); addView(no, LinearLayout.LayoutParams(dp(40), dp(40))) }
+        val low = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(field, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(10) }); addView(yes, LinearLayout.LayoutParams(-2, dp(40))) }
         val row = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; background = round(Color.parseColor(if (dark) "#1C2333" else "#FFFFFF"), 18).apply { setStroke(dp(1), Color.parseColor(if (dark) "#3A4560" else "#C9CED8")) }
-            elevation = dp(6).toFloat(); setPadding(dp(16), dp(10), dp(4), dp(10)); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(sub) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) })
-            addView(yes, LinearLayout.LayoutParams(-2, dp(40))); addView(no, LinearLayout.LayoutParams(dp(44), dp(44)))
+            orientation = LinearLayout.VERTICAL; background = round(Color.parseColor(if (dark) "#1C2333" else "#FFFFFF"), 22).apply { setStroke(dp(1), Color.parseColor(if (dark) "#3A4560" else "#C9CED8")) }
+            elevation = dp(6).toFloat(); setPadding(dp(16), dp(6), dp(12), dp(14)); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(top, LinearLayout.LayoutParams(-1, -2)); addView(low, LinearLayout.LayoutParams(-1, -2))
         }
         // room around the card for its shadow
         val box = LinearLayout(this).apply { setPadding(dp(12), dp(8), dp(12), dp(12)); clipToPadding = false; addView(row, LinearLayout.LayoutParams(-1, -2)) }
         no.setOnClickListener { hide() }
         yes.setOnClickListener {
             yes.isEnabled = false; CopyWatch.download(this, url)
-            title.text = "Downloading"; sub.text = "You can keep using your phone"; yes.visibility = View.GONE
+            title.text = "Downloading…"; yes.visibility = View.GONE
             h.removeCallbacks(hideCard); h.postDelayed(hideCard, 1800)
         }
         val p = WindowManager.LayoutParams(minOf(resources.displayMetrics.widthPixels, dp(460)), WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
         p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         try { wm.addView(box, p) } catch (_: Exception) { return }
         card = box; row.alpha = 0f; row.translationY = -dp(24).toFloat(); row.animate().alpha(1f).translationY(0f).setDuration(220).start()
-        h.postDelayed(hideCard, 8000)
+        h.postDelayed(hideCard, 10_000)
     }
     private fun hide() {
         h.removeCallbacks(hideCard); val v = card ?: return; card = null
@@ -149,16 +170,25 @@ class CopyWatchService : AccessibilityService() {
     }
 }
 
+private const val CHECK = "check"
+
 object CopyWatch {
     var on by mutableStateOf(false)
-    var service: CopyWatchService? = null
-    fun turnOff() { service?.disableSelf(); on = false }
-    fun openSettings(c: Context) { try { c.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { toast(c, "Open Accessibility in your phone's settings") } }
-    fun openAppInfo(c: Context) { try { c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
-
-    // "Copy" and "Copied" in the languages phones are most often set to
-    private val copyWords = Regex("copy|copi|kopi|kopy|скоп|копи|копі|复制|複製|拷贝|コピー|복사|نسخ|کپی|कॉपी|คัดลอก|sao chép|salin|αντιγρ", RegexOption.IGNORE_CASE)
-    fun saysCopy(s: String) = copyWords.containsMatchIn(s)
+        private set
+    private var loaded = false
+    private fun prefs(c: Context) = c.getSharedPreferences("copywatch", 0)
+    fun allowed(c: Context) = Settings.canDrawOverlays(c)
+    /** Remembers the switch and starts the service again if it should be running. */
+    fun load(c: Context) { if (!loaded) { loaded = true; on = prefs(c).getBoolean("on", false) }; if (on && allowed(c)) start(c) }
+    fun set(c: Context, v: Boolean) {
+        loaded = true; on = v; prefs(c).edit().putBoolean("on", v).apply()
+        if (v) start(c) else c.stopService(Intent(c, CopyWatchService::class.java))
+    }
+    private fun start(c: Context) { try { ContextCompat.startForegroundService(c, Intent(c, CopyWatchService::class.java)) } catch (_: Exception) {} }
+    fun askPermission(c: Context) {
+        val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${c.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { c.startActivity(i) } catch (_: Exception) { toast(c, "Allow Network to display over other apps in settings") }
+    }
 
     /** Site name, its addresses, and what the path of a single video or post looks like there (so home pages and profiles don't count). */
     private class Kind(val name: String, val hosts: List<String>, path: String) { val path = Regex(path, RegexOption.IGNORE_CASE) }

@@ -66,7 +66,7 @@ object Aware {
 
     fun diag() = "Wi-Fi Aware: " + when (state) {
         "unsupported" -> "not supported on this phone"
-        "off" -> "off (needs Wi-Fi on${if (Build.VERSION.SDK_INT < 33) " and Location on" else ""})"
+        "off" -> if (Hotspot.on) "waiting while the hotspot is on" else "off (needs Wi-Fi on${if (Build.VERSION.SDK_INT < 33) " and Location on" else ""})"
         else -> "${if (pub != null) "visible" else "not visible"} · ${if (sub != null) "searching" else "not searching"} · found: ${found.size} · links: ${paths.values.count { it.network != null }}"
     }
 
@@ -86,6 +86,7 @@ object Aware {
 
     private fun attach() {
         if (Build.VERSION.SDK_INT < 29) return
+        if (Hotspot.on) { state = "off"; return }               // asking would make Android offer to turn the hotspot off
         val m = mgr() ?: run { state = "unsupported"; return }
         if (session != null || attaching) return
         if (!m.isAvailable) { state = "off"; return }
@@ -95,6 +96,9 @@ object Aware {
             override fun onAttachFailed() { attaching = false; NLog.add("Wi-Fi Aware: couldn't start (Wi-Fi busy?), trying again soon") }
         }, h)
     }
+
+    /** The hotspot went on or off. A link that is already open stays for as long as Android keeps it. */
+    fun hotspot() { if (!started) return; if (!Hotspot.on) attach() else if (state != "linked") lost() }
 
     /** Wi-Fi went off, or Android stopped Aware (a hotspot or Wi-Fi Direct group can take the chip). */
     private fun lost() {
@@ -148,7 +152,7 @@ object Aware {
     @RequiresApi(29)
     private fun maybeLink(rid: String) {
         val s = sub ?: return; val peer = handles[rid] ?: return
-        if (Lan.quiet || HighSpeed.busy || Net.moving()) return
+        if (Lan.quiet || HighSpeed.busy || Net.moving() || Hotspot.on) return
         val now = System.currentTimeMillis()
         if (Lan.via("lan:$rid") == "Wi-Fi") { tries.remove(rid); since[rid] = now; return }
         if (paths.containsKey(rid) || hellos.containsKey(rid)) return

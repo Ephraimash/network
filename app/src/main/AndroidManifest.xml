@@ -37,6 +37,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- the floating card for copied video links -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- the list of installed apps: Data Guard, sending apps, and choosing apps for internet sharing -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- optional radios: the app still installs on phones without them -->
@@ -86,11 +88,9 @@
         </service>
         <!-- background Bluetooth LE search results: Android wakes Network through this, even when it isn't running -->
         <receiver android:name=".BleSeen" android:exported="false" />
-        <!-- offers to download a video when its link is copied; off until the person turns it on in the phone's Accessibility settings -->
-        <service android:name=".CopyWatchService" android:exported="true" android:label="@string/copy_watch_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/copy_watch" />
+        <!-- offers to download a video when its link is copied; off until the person turns it on -->
+        <service android:name=".CopyWatchService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Shows a floating card that offers to download a video when the user copies its link. It must keep running to notice the copy." />
         </service>
         <!-- Data Guard -->
         <activity android:name=".guard.GuardActivity" android:exported="false" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize" />

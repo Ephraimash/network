@@ -254,25 +254,14 @@ object SocialDownloader {
     }
 }
 
-/** The switch for offering downloads when a link is copied in another app. Android lets only the person turn it on, in its own settings. */
+/** The switch for offering downloads when a link is copied in another app. */
 @Composable private fun CopyWatchRow() {
-    val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme; var ask by remember { mutableStateOf(false) }
-    Group(Modifier.padding(top = 14.dp)) {
-        SettingRow(Icons.Filled.ContentPaste, "Ask when I copy a link", if (CopyWatch.on) "Copy a video link in any app and a small card offers to download it" else "Offers to download videos while you use other apps",
-            { if (CopyWatch.on) CopyWatch.turnOff() else ask = true }) { Switch(CopyWatch.on, { if (it) ask = true else CopyWatch.turnOff() }) }
-    }
-    if (ask) AlertDialog(onDismissRequest = { ask = false }, title = { Text("Turn on in Accessibility") },
-        text = {
-            Column {
-                Text("Find “Network: offer copied videos” in the next screen, often under Installed or Downloaded apps, and turn it on.")
-                Text("Network then notices when you copy something and checks if it's a video link. It can't read your screen, and copied text isn't kept.", Modifier.padding(top = 10.dp))
-                if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    Text("If Android says the setting is restricted, open App info, tap the three dots at the top, choose “Allow restricted settings”, then come back here.", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    TextButton({ CopyWatch.openAppInfo(ctx) }, contentPadding = PaddingValues(0.dp)) { Text("Open App info") }
-                }
-            }
-        },
-        confirmButton = { TextButton({ ask = false; CopyWatch.openSettings(ctx) }) { Text("Open settings") } }, dismissButton = { TextButton({ ask = false }) { Text("Not now") } })
+    val ctx = LocalContext.current; var waiting by remember { mutableStateOf(false) }
+    // back from Android's settings page: carry on if it was allowed there
+    LaunchedEffect(Needs.tick) { if (CopyWatch.allowed(ctx)) { if (waiting) { waiting = false; CopyWatch.set(ctx, true) } else CopyWatch.load(ctx) } }
+    val flip = { v: Boolean -> if (!v) CopyWatch.set(ctx, false) else if (CopyWatch.allowed(ctx)) CopyWatch.set(ctx, true) else { waiting = true; CopyWatch.askPermission(ctx) } }
+    Needs.tick; val on = CopyWatch.on && CopyWatch.allowed(ctx)
+    Group(Modifier.padding(top = 14.dp)) { SettingRow(Icons.Filled.ContentPaste, "Ask when I copy a link", null, { flip(!on) }) { Switch(on, flip) } }
 }
 
 @Composable private fun JobCard(j: SocialDownloader.Job, signIn: () -> Unit) {

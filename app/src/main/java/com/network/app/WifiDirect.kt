@@ -105,7 +105,7 @@ object WifiDirect {
     fun start(c: Context) {
         if (started) return
         app = c.applicationContext
-        if (!permitted(app)) return
+        if (!permitted(app) || Hotspot.on) return               // Net calls this again when the hotspot goes off
         val m = app.getSystemService(WifiP2pManager::class.java) ?: run { state = "unavailable"; return }
         started = true; mgr = m
         openChannel()
@@ -149,6 +149,7 @@ object WifiDirect {
     /** A channel plus its listeners. Android can drop the channel at any time: then we open a new one and listen again. */
     private fun openChannel() {
         val m = mgr ?: return
+        if (Hotspot.on) { h.postDelayed({ if (ch == null) openChannel() }, 15_000); return }
         ch = m.initialize(app, Looper.getMainLooper()) { ch = null; advertised = false; h.postDelayed({ openChannel() }, 3000) }
         val c = ch ?: return
         m.setDnsSdResponseListeners(c,
@@ -175,7 +176,7 @@ object WifiDirect {
     // ------------------------------------------------------------ connecting by itself
     /** What this phone can do right now, for the beacon and the service record. */
     fun caps(): Int {
-        if (!started || !enabled || !wifiOn(app)) return 0
+        if (!started || !enabled || !wifiOn(app) || Hotspot.on) return 0
         val group = Build.VERSION.SDK_INT >= 29 && mgr != null && (!inGroup || hosting)
         return (if (Build.VERSION.SDK_INT >= 29) CAP_AUTO else 0) or (if (group) CAP_GROUP else 0) or (if (group && hosting) CAP_HOSTING else 0) or (if (awareOn()) CAP_AWARE else 0)
     }
@@ -205,7 +206,7 @@ object WifiDirect {
 
     private fun decide() {
         val m = mgr ?: return; val c = ch ?: return
-        if (Build.VERSION.SDK_INT < 29 || !enabled || !wifiOn(app) || Lan.quiet || HighSpeed.busy) return
+        if (Build.VERSION.SDK_INT < 29 || !enabled || !wifiOn(app) || Hotspot.on || Lan.quiet || HighSpeed.busy) return
         val now = System.currentTimeMillis()
         near.forEach { (id, n) -> if (wifiLinked(id)) { n.first = now; n.fails = 0 } }
         if (inGroup) {
@@ -246,7 +247,7 @@ object WifiDirect {
         val cfg = WifiP2pConfig.Builder().setNetworkName(netName(Net.myId)).setPassphrase(netPass(Net.myId))
             .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO).enablePersistentMode(false).build()
         val create: () -> Unit = {
-            if (Lan.quiet || HighSpeed.busy || !creating) creating = false
+            if (Lan.quiet || HighSpeed.busy || Hotspot.on || !creating) creating = false
             else m.createGroup(c, cfg, ok({
                 creating = false; hosting = true; lastUseful = System.currentTimeMillis()
                 NLog.add("Wi-Fi Direct: opened a group for phones nearby"); announce()
@@ -294,6 +295,7 @@ object WifiDirect {
         val m = mgr ?: return; val c = ch ?: return
         if (!enabled) { state = "off"; return }
         if (!wifiOn(app)) { state = "off"; return }
+        if (Hotspot.on) return
         if (Lan.quiet || HighSpeed.busy) return
         val now = System.currentTimeMillis()
         devices.removeAll { now - it.seen > 180_000 }
@@ -327,7 +329,7 @@ object WifiDirect {
 
     /** The lower id invites; the other side waits (Android may ask that person to accept). */
     private fun maybeConnect(addr: String, id: String) {
-        if (!enabled || Lan.quiet || inGroup || creating || joining != null || Net.peers.isNotEmpty() || Net.myId > id || connectingTo != null) return
+        if (!enabled || Hotspot.on || Lan.quiet || inGroup || creating || joining != null || Net.peers.isNotEmpty() || Net.myId > id || connectingTo != null) return
         if (automatic(id)) return
         val t = System.currentTimeMillis(); if (t - (lastAsk[addr] ?: 0L) < 90_000) return
         connect(addr)
@@ -336,7 +338,7 @@ object WifiDirect {
     /** Starts a connection to a found phone. Also used from the app when someone taps a device. */
     fun connect(addr: String) {
         val m = mgr ?: return; val c = ch ?: return
-        if (inGroup || creating || joining != null) return
+        if (inGroup || creating || joining != null || Hotspot.on) return
         val id = devices.firstOrNull { it.addr == addr }?.id
         if (id != null && automatic(id) && near[id]!!.caps and CAP_GROUP != 0) { if (near[id]!!.caps and CAP_HOSTING != 0) join(id) else host(); return }
         lastAsk[addr] = System.currentTimeMillis(); connectingTo = addr; state = "connecting"
@@ -348,10 +350,18 @@ object WifiDirect {
     private fun go(m: WifiP2pManager, c: WifiP2pManager.Channel, cfg: WifiP2pConfig) =
         m.connect(c, cfg, ok({}, { r -> NLog.add("Wi-Fi Direct: connect failed ($r)"); connectingTo = null; state = "ready" }))
 
+    /** The hotspot went on or off: with it on, nothing here asks Android for the Wi-Fi Direct radio (see [Hotspot]). */
+    fun hotspot() {
+        if (!started) return
+        creating = false; joining = null; connectingTo = null
+        if (Hotspot.on) devices.clear() else { advertised = false; hostNext = 0; hostFails = 0; if (enabled) state = "ready" }
+        announce()
+    }
+
     fun turn(on: Boolean) {
         enabled = on
         if (!on) {
-            try { mgr?.let { m -> ch?.let { c -> if (inGroup) m.removeGroup(c, ok()); m.clearLocalServices(c, ok()); m.stopPeerDiscovery(c, ok()) } } } catch (_: Exception) {}
+            if (!Hotspot.on) try { mgr?.let { m -> ch?.let { c -> if (inGroup) m.removeGroup(c, ok()); m.clearLocalServices(c, ok()); m.stopPeerDiscovery(c, ok()) } } } catch (_: Exception) {}
             advertised = false; state = "off"; devices.clear(); connectingTo = null; joining = null; creating = false
         } else { state = "ready"; hostNext = 0; hostFails = 0; near.values.forEach { it.next = 0; it.fails = 0 } }
         if (started) announce()

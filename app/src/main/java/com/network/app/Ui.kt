@@ -102,6 +102,8 @@ fun needed(): Array<String> {
 fun missing(c: Context) = needed().filter { ContextCompat.checkSelfPermission(c, it) != PackageManager.PERMISSION_GRANTED }
 fun locOn(c: Context) = try { LocationManagerCompat.isLocationEnabled(c.getSystemService(LocationManager::class.java)) } catch (_: Exception) { true }
 fun wifiOn(c: Context) = try { c.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).isWifiEnabled } catch (_: Exception) { true }
+/** Wi-Fi can carry files: it is on, or this phone's hotspot is (turning Wi-Fi on could end the hotspot, so then it isn't asked for). */
+fun wifiUsable(c: Context) = Hotspot.on || wifiOn(c)
 /** The Wi-Fi link starts even without permissions; Bluetooth / Nearby join in once they're allowed (Net.start checks). */
 fun startNet(c: Context) {
     if (Net.myName.isBlank()) return
