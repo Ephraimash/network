@@ -131,14 +131,14 @@ object WebShare {
                 m.createGroup(c, cfg, action(made) { fallbackHotspot(s) })
             } else m.createGroup(c, action(made) { fallbackHotspot(s) })
         }
-        m.requestGroupInfo(c) { g ->
+        WifiDirect.release { m.requestGroupInfo(c) { g ->
             if (!running || s != session) return@requestGroupInfo
             when {
                 g == null -> m.stopPeerDiscovery(c, action({ create() }, { create() }))
                 g.isGroupOwner -> ready(0)                                              // our group already: reuse it
                 else -> m.removeGroup(c, action({ h.postDelayed({ create() }, 800) }, { fallbackHotspot(s) }))
             }
-        }
+        } }
     }
 
     private fun addresses(): List<Pair<String, String>> = try {

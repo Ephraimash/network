@@ -40,6 +40,7 @@ object Ble {
     @Volatile private var started = false
     @Volatile private var psm = 0
     private var server: BluetoothServerSocket? = null
+    private var advCaps = 0                     // the Wi-Fi abilities it carries (WifiDirect.caps)
     private var advPsm = -1                     // the channel number the running beacon carries; -1 = not advertising
     @Volatile var scanning = false
         private set
@@ -129,6 +130,7 @@ object Ble {
             if (id == Net.myId) continue
             val before = heard.put(id, now)
             if (before == null || now - before > 10 * 60_000) NLog.add("Bluetooth LE: heard ${Net.friends[id] ?: id} (${r.rssi} dBm)" + if (!on()) " with Bluetooth off" else "")
+            if (d.size > 7) WifiDirect.heard(id, d[7].toInt())          // what it can do over Wi-Fi (older versions don't say)
             if (Net.near(id)) continue
             if (on() && p > 0 && Build.VERSION.SDK_INT >= 29) maybeDial(r.device, p, id)
             else if (now - lastWake > 60_000) {
@@ -199,19 +201,21 @@ object Ble {
     private fun payload(): ByteArray? {
         val id = Net.myId
         if (id.length != 8 || id.any { Character.digit(it, 16) < 0 }) return null        // ids are 8 hex digits: sent as 4 bytes
-        val b = ByteArray(7); b[0] = VER; b[1] = (psm shr 8).toByte(); b[2] = psm.toByte()
+        val b = ByteArray(8); b[7] = advCaps.toByte(); b[0] = VER; b[1] = (psm shr 8).toByte(); b[2] = psm.toByte()
         for (i in 0 until 4) b[3 + i] = id.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         return b
     }
 
     private fun advertise() {
-        if (advPsm == psm) return
+        val caps = WifiDirect.caps()
+        if (advPsm == psm && advCaps == caps) return
         val adv = try { adapter()?.bluetoothLeAdvertiser } catch (_: Exception) { null } ?: run { lastError = "this phone can't send a Bluetooth LE beacon"; return }
+        advCaps = caps
         val data = payload() ?: return
         try { if (advPsm >= 0) adv.stopAdvertising(advCb) } catch (_: Exception) {}
         val settings = AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).setConnectable(true).setTimeout(0).build()
-        // flags (3) + service data with the 128-bit id (1 + 1 + 16 + 7) = 29 of the 31 bytes a beacon can carry
+        // flags (3) + service data with the 128-bit id (1 + 1 + 16 + 8) = 29 of the 31 bytes a beacon can carry
         val ad = AdvertiseData.Builder().setIncludeDeviceName(false).setIncludeTxPowerLevel(false).addServiceData(SVC, data).build()
         try { adv.startAdvertising(settings, ad, advCb); advPsm = psm } catch (e: Exception) { lastError = "beacon: ${e.message}" }
     }

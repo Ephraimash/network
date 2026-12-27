@@ -25,9 +25,10 @@ import java.net.NetworkInterface
  * no "accept" prompt, and without leaving the Wi-Fi network they are on (Wi-Fi Direct often has to).
  *
  * Every phone publishes a "networkapp" service carrying its id and also subscribes to it. When the phone with the lower id finds
- * another one it sends a short hello, and both ask Android for a data path to each other (the lower id as initiator, the other as
- * responder, listening on the usual TCP port). Once it is up the initiator dials the other's address on it and the normal Lan link
- * runs over it, ranked as Wi-Fi, so it also takes over from a slower Bluetooth link to the same person.
+ * another one it sends a short hello; the other gets ready and answers "ok" (asking before the other side is ready fails), and both
+ * ask Android for a data path to each other (the lower id as initiator, the other as responder, listening on the usual TCP port). Once it is up the initiator dials the other's address on it and the normal Lan link
+ * runs over it (tried again, less and less often, until it works; the higher id starts it if the lower one
+ * doesn't), ranked as Wi-Fi, so it also takes over from a slower Bluetooth link to the same person.
  *
  * Needs Android 10+, a phone whose Wi-Fi chip supports it (most recent Pixels and Samsungs do, many cheaper phones don't), Wi-Fi on
  * (it doesn't have to be connected to anything) and, before Android 13, Location on.
@@ -37,6 +38,7 @@ object Aware {
     private const val SERVICE = "networkapp"
     private const val PASS = "network-aware-link-1"        // encrypts the data path; both ends must use the same
     private const val HELLO = "hi|"
+    private const val READY = "ok|"
 
     private lateinit var app: Context
     private val h = Handler(Looper.getMainLooper())
@@ -53,6 +55,10 @@ object Aware {
     private val asked = HashMap<String, Long>()
     private val found = HashMap<String, Long>()
     private var msgId = 1
+    private val handles = HashMap<String, PeerHandle>()         // phones our search sees now (Android reports each only once)
+    private val since = HashMap<String, Long>()
+    private val tries = HashMap<String, Int>()
+    private val hellos = HashMap<String, Int>()                 // device id -> hello waiting for its "ok"
 
     fun supported(c: Context) = Build.VERSION.SDK_INT >= 29 && c.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)
     private fun mgr() = app.getSystemService(WifiAwareManager::class.java)
@@ -75,7 +81,7 @@ object Aware {
         }
         try { ContextCompat.registerReceiver(app, rx, IntentFilter(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED) } catch (_: Exception) {}
         attach()
-        h.postDelayed(watch, 60_000)
+        h.postDelayed(watch, 15_000)
     }
 
     private fun attach() {
@@ -94,7 +100,7 @@ object Aware {
     private fun lost() {
         if (session != null) NLog.add("Wi-Fi Aware: off")
         try { pub?.close() } catch (_: Exception) {}; try { sub?.close() } catch (_: Exception) {}; try { session?.close() } catch (_: Exception) {}
-        pub = null; sub = null; session = null; attaching = false; found.clear()
+        pub = null; sub = null; session = null; attaching = false; found.clear(); handles.clear(); since.clear(); hellos.clear(); asked.clear()
         paths.keys.toList().forEach { release(it) }
         state = if (::app.isInitialized && supported(app)) "off" else "unsupported"
     }
@@ -110,8 +116,12 @@ object Aware {
                 val rid = t.removePrefix(HELLO); if (rid == Net.myId || rid.isEmpty()) return
                 found[rid] = System.currentTimeMillis()
                 val p = pub ?: return
+                // both said hello at once: the lower id starts the link
+                if (Net.myId < rid && (hellos.containsKey(rid) || paths[rid]?.initiator == true)) return
+                hellos.remove(rid)
                 NLog.add("Wi-Fi Aware: ${who(rid)} wants a direct link")
                 request(rid, WifiAwareNetworkSpecifier.Builder(p, peer).setPskPassphrase(PASS).setPort(Lan.TCP).build(), false)
+                h.postDelayed({ try { pub?.sendMessage(peer, msgId++, (READY + Net.myId).toByteArray()) } catch (_: Exception) {} }, 300)
             }
         }, h)
         s.subscribe(SubscribeConfig.Builder().setServiceName(SERVICE).build(), object : DiscoverySessionCallback() {
@@ -120,22 +130,43 @@ object Aware {
             override fun onServiceDiscovered(peer: PeerHandle, ssi: ByteArray?, filter: List<ByteArray>?) {
                 val rid = ssi?.let { String(it) } ?: return
                 if (rid == Net.myId || rid.isEmpty()) return
+                handles[rid] = peer; since.getOrPut(rid) { System.currentTimeMillis() }
                 if (found.put(rid, System.currentTimeMillis()) == null) NLog.add("Wi-Fi Aware: found ${who(rid)}")
-                maybeLink(peer, rid)
+                maybeLink(rid)
+            }
+            override fun onMessageReceived(peer: PeerHandle, msg: ByteArray) {
+                val t = String(msg); if (t.startsWith(READY)) { val rid = t.removePrefix(READY); if (hellos.remove(rid) != null) open(rid) }
+            }
+            override fun onMessageSendFailed(id: Int) { hellos.entries.removeAll { it.value == id } }      // the next round tries again
+            override fun onServiceLost(peer: PeerHandle, reason: Int) {
+                handles.entries.filter { it.value == peer }.map { it.key }.forEach { handles.remove(it); since.remove(it); found.remove(it); tries.remove(it) }
             }
         }, h)
     }
 
     /** The lower id starts the link; the other waits for its hello. Skipped when there is already a Wi-Fi link to that phone. */
     @RequiresApi(29)
-    private fun maybeLink(peer: PeerHandle, rid: String) {
-        val s = sub ?: return
-        if (Net.myId > rid || Lan.quiet || HighSpeed.busy) return
-        if (Lan.via("lan:$rid") == "Wi-Fi" || paths.containsKey(rid)) return
-        val now = System.currentTimeMillis(); if (now - (asked[rid] ?: 0L) < 30_000) return
-        asked[rid] = now
+    private fun maybeLink(rid: String) {
+        val s = sub ?: return; val peer = handles[rid] ?: return
+        if (Lan.quiet || HighSpeed.busy || Net.moving()) return
+        val now = System.currentTimeMillis()
+        if (Lan.via("lan:$rid") == "Wi-Fi") { tries.remove(rid); since[rid] = now; return }
+        if (paths.containsKey(rid) || hellos.containsKey(rid)) return
+        if (Net.myId > rid && now - (since[rid] ?: now) < 40_000) return
+        val n = tries[rid] ?: 0
+        if (now - (asked[rid] ?: 0L) < (15_000L shl minOf(n, 5))) return
+        asked[rid] = now; tries[rid] = n + 1
         NLog.add("Wi-Fi Aware: linking with ${who(rid)}")
-        s.sendMessage(peer, msgId++, (HELLO + Net.myId).toByteArray())
+        val id = msgId++; hellos[rid] = id
+        s.sendMessage(peer, id, (HELLO + Net.myId).toByteArray())
+        h.postDelayed({ if (hellos[rid] == id) { hellos.remove(rid); open(rid) } }, 3000)       // older versions don't answer
+    }
+
+    /** The other side is ready: ask for the data path. */
+    @RequiresApi(29)
+    private fun open(rid: String) {
+        val s = sub ?: return; val peer = handles[rid] ?: return
+        if (paths.containsKey(rid)) return
         request(rid, WifiAwareNetworkSpecifier.Builder(s, peer).setPskPassphrase(PASS).build(), true)
     }
 
@@ -174,15 +205,16 @@ object Aware {
     }
     private fun refreshState() { if (session != null) state = if (paths.values.any { it.network != null }) "linked" else "ready"; Net.ver++ }
 
-    /** Every minute: drop data paths that never carried a link (or whose link closed), and try Aware again if it failed to start. */
+    /** Every 15 s: link with phones we see but have no Wi-Fi link to, drop data paths that never carried a link (or whose link closed), and try Aware again if it failed to start. */
     private val watch = object : Runnable { override fun run() {
         try {
             val now = System.currentTimeMillis()
-            paths.entries.filter { now - it.value.since > 60_000 && !Lan.linked(it.key) }.map { it.key }.forEach { release(it) }
-            found.entries.removeAll { now - it.value > 10 * 60_000 }
-            if (session == null) attach()
+            paths.entries.filter { now - it.value.since > 45_000 && Lan.via("lan:${it.key}") != "Wi-Fi" }.map { it.key }.forEach { release(it) }
+            found.entries.removeAll { now - it.value > 10 * 60_000 && it.key !in handles }
+            if (session != null && (pub == null || sub == null)) lost()              // Android ended one half: start over
+            if (session == null) attach() else if (Build.VERSION.SDK_INT >= 29) handles.keys.toList().forEach { maybeLink(it) }
         } catch (_: Exception) {}
-        h.postDelayed(this, 60_000)
+        h.postDelayed(this, 15_000)
     } }
 
     private fun who(id: String) = Net.friends[id] ?: Net.peers.values.firstOrNull { it.startsWith("$id|") }?.substringAfter('|') ?: id

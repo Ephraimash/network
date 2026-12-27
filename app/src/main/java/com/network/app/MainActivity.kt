@@ -863,6 +863,7 @@ private val extraApps = listOf(
                 RowDivider()
                 SettingRow(Icons.Filled.WifiTethering, "Wi-Fi Direct", when {
                     !WifiDirect.enabled -> "Off"
+                    WifiDirect.waiting() -> "Connecting to phones nearby…"
                     WifiDirect.inGroup -> "Connected"
                     !wifi -> "Needs Wi-Fi"
                     WifiDirect.state == "connecting" -> "Connecting…"

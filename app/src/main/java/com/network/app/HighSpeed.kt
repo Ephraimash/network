@@ -173,6 +173,11 @@ object HighSpeed {
     /** Sender: make the group (unless this phone is already in one, which is left alone), then tell the receiver where to connect. */
     private fun host(s: String) {
         if (!p2p()) { serve(s, "", ""); return }
+        // an automatic group with somebody else is in the way; one that already links us to this person is used as it is
+        if (Lan.via("lan:$peer") != "Wi-Fi" && Net.near(peer)) WifiDirect.release { hostGroup(s) } else hostGroup(s)
+    }
+    private fun hostGroup(s: String) {
+        if (!busy || sid != s) return
         val name = "DIRECT-nw-" + Random.nextInt(1000, 9999); val pass = UUID.randomUUID().toString().replace("-", "").take(16)
         mgr!!.requestGroupInfo(ch) { g ->
             if (!busy || sid != s) return@requestGroupInfo
@@ -263,12 +268,12 @@ object HighSpeed {
     private fun receive(s: String, o: JSONObject) {
         val port = o.getInt("port"); val ssid = o.optString("ssid")
         var c: Socket? = null
-        if (ssid.isNotEmpty()) h.post {
+        if (ssid.isNotEmpty()) h.post { WifiDirect.release {
             if (busy && sid == s && p2p() && Build.VERSION.SDK_INT >= 29) {
                 val cfg = WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(o.getString("pass")).enablePersistentMode(false).build()
                 mgr!!.connect(ch!!, cfg, action({ inOurGroup = true }, {}))
             }
-        }
+        } }
         val ips = o.optJSONArray("ips")
         // the private Wi-Fi Direct group is fastest; after ~3 s the shared network is tried as well, and whichever answers first is used
         if (ssid.isNotEmpty()) {

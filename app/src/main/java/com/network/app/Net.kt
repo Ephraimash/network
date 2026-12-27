@@ -277,6 +277,8 @@ object Net : LanHost, MeshHost {
     /** The fastest direct link to that device (Wi-Fi / Wi-Fi Direct, then Nearby, then Bluetooth). */
     fun peerEp(deviceId: String) = peers.entries.filter { it.value.startsWith("$deviceId|") }.maxByOrNull { linkScore(it.key) }?.key
     fun near(deviceId: String) = deviceId == myId || peerEp(deviceId) != null
+    /** Files are on their way: a link must not be swapped for a faster one now. */
+    fun moving() = xfers.values.any { it.optString("state") == "active" }
     /** Connected in any way, directly or through other devices. */
     fun online(deviceId: String) = near(deviceId) || Mesh.reachable().containsKey(deviceId)
     fun where(deviceId: String): String {
@@ -1221,7 +1223,11 @@ object Net : LanHost, MeshHost {
     override val tmpDir: File get() = File(app.cacheDir, "lan").apply { mkdirs() }
     override fun runMain(r: () -> Unit) { h.post { r() } }
     override fun lanUp(link: String, who: String) { peers[link] = who; status = "Connected to ${peers.size} device(s)"; Mesh.linksChanged(); onConnected(link); touch() }
-    override fun lanDown(link: String) { Tether.linkDown(link); peers.remove(link); Mesh.linksChanged(); touch() }
+    override fun lanDown(link: String) {
+        // a file cut off by the link closing won't finish: don't leave it "active" for ever
+        xfers.values.forEach { if (it.optString("ep") == link && it.optString("state") == "active") it.put("state", "failed") }
+        Tether.linkDown(link); peers.remove(link); Mesh.linksChanged(); touch()
+    }
     override fun lanJson(link: String, o: JSONObject) { try { handle(link, o) } catch (_: Exception) {} }
     override fun lanProgress(pid: Long, bytes: Long) {
         xfers[pid]?.let { x -> val t = x.optLong("total"); x.put("done", bytes); if (t > 0) x.put("pct", (bytes * 100 / t).toInt()); ver++ }
