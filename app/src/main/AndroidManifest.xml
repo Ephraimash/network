@@ -80,6 +80,12 @@
         </service>
         <!-- background Bluetooth LE search results: Android wakes Network through this, even when it isn't running -->
         <receiver android:name=".BleSeen" android:exported="false" />
+        <!-- offers to download a video when its link is copied; off until the person turns it on in the phone's Accessibility settings -->
+        <service android:name=".CopyWatchService" android:exported="true" android:label="@string/copy_watch_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/copy_watch" />
+        </service>
         <service android:name=".CastService" android:exported="false" android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

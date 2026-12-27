@@ -73,6 +73,8 @@ object SocialDownloader {
         var where by mutableStateOf("")
         var detail by mutableStateOf("")
         var kind by mutableStateOf("")
+        /** Started from the card shown after copying a link, so a notification follows it (see CopyWatch). */
+        var fromCopy = false
     }
     val jobs = mutableStateListOf<Job>()
     var tools by mutableStateOf("")                    // what the tool updater is doing; empty when it isn't running
@@ -111,7 +113,7 @@ object SocialDownloader {
         save(); next(); return true
     }
     fun retry(j: Job) { j.state = "waiting"; j.msg = "Waiting"; j.detail = ""; j.part = 0f; next() }
-    fun remove(j: Job) { if (j.state == "active") { stop = true; j.msg = "Stopping…"; Thread { try { module().callAttr("cancel") } catch (_: Throwable) {} }.start() } else { jobs.remove(j); save() } }
+    fun remove(j: Job) { if (j.state == "active") { stop = true; j.msg = "Stopping…"; Thread { try { module().callAttr("cancel") } catch (_: Throwable) {} }.start() } else { jobs.remove(j); if (j.state == "waiting") { j.state = "cancelled"; CopyWatch.tell(j) }; save() } }
     private fun next() {
         if (running || tools.isNotEmpty()) return
         val j = jobs.lastOrNull { it.state == "waiting" } ?: return
@@ -144,7 +146,7 @@ object SocialDownloader {
         try {
             val py = module(); py.callAttr("use_phone_js")
             val site = sites.firstOrNull { s -> j.site.endsWith(s.domain.trimStart('.')) || (s.name == "X" && j.site.endsWith("twitter.com")) }?.takeIf { cookies(it).exists() }
-            val r = watching(py, { o -> if (j.state == "active" && !stop) { j.part = o.optDouble("p", 0.0).toFloat(); if (o.optString("msg").isNotEmpty()) j.msg = o.optString("msg"); if (o.optString("title").isNotEmpty()) j.title = o.optString("title"); o.optString("thumb").takeIf { it.isNotEmpty() }?.let { j.thumb = File(it) } } }) {
+            val r = watching(py, { o -> if (j.state == "active" && !stop) { j.part = o.optDouble("p", 0.0).toFloat(); if (o.optString("msg").isNotEmpty()) j.msg = o.optString("msg"); if (o.optString("title").isNotEmpty()) j.title = o.optString("title"); o.optString("thumb").takeIf { it.isNotEmpty() }?.let { j.thumb = File(it) }; CopyWatch.tell(j) } }) {
                 JSONObject(py.callAttr("run", j.url, tmp.absolutePath, j.quality, libs, if (site != null) JSONObject().put("file", cookies(site).absolutePath).toString() else "").toString())
             }
             if (r.has("error")) return fail(j, r)
@@ -157,11 +159,11 @@ object SocialDownloader {
                 val pub = Net.publicCopy(keep, name, "", "Downloads"); if (first == null) { first = keep; where = if (pub.isEmpty()) "Use Share to keep a copy" else pub.substringBeforeLast('/') } else if (pub.isNotEmpty()) keep.delete()
             }
             val th = File(r.optString("thumb")).takeIf { it.isFile }?.let { t -> File(File(app.filesDir, "thumbs").apply { mkdirs() }, j.id).also { t.copyTo(it, true) } }
-            h.post { j.title = title; j.file = first; j.where = where; j.thumb = th; j.part = 1f; j.state = "done"; Net.log("Downloaded “$title”") }
+            h.post { j.title = title; j.file = first; j.where = where; j.thumb = th; j.part = 1f; j.state = "done"; CopyWatch.tell(j); Net.log("Downloaded “$title”") }
         } catch (e: Throwable) { fail(j, JSONObject().put("error", if (stop) "Cancelled" else (e.message ?: e.javaClass.simpleName).lines().last { it.isNotBlank() }.take(200)).put("kind", if (stop) "cancel" else "other")) }
         finally { tmp.deleteRecursively() }
     }
-    private fun fail(j: Job, r: JSONObject) { h.post { j.thumb = null; if (r.optString("kind") == "cancel") jobs.remove(j) else { j.state = "failed"; j.msg = r.getString("error"); j.kind = r.optString("kind"); j.detail = r.optString("detail") } } }
+    private fun fail(j: Job, r: JSONObject) { h.post { j.thumb = null; if (r.optString("kind") == "cancel") { jobs.remove(j); j.state = "cancelled" } else { j.state = "failed"; j.msg = r.getString("error"); j.kind = r.optString("kind"); j.detail = r.optString("detail") }; CopyWatch.tell(j) } }
 
     /** Joins a picture-only MP4 and a sound-only M4A into one MP4 without re-encoding. */
     private fun mux(video: File, audio: File, out: File) {
@@ -226,6 +228,7 @@ object SocialDownloader {
                 if (wrong) Text("That isn't a link. Copy the address of the video or post", Modifier.padding(start = 4.dp, top = 6.dp), color = cs.error, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { D.qualities.forEach { (v, l) -> FilterChip(D.quality == v, { D.quality = v; D.save() }, { Text(l) }) } }
                 Button({ go() }, Modifier.fillMaxWidth().padding(top = 10.dp).height(52.dp), enabled = link.isNotBlank(), shape = RoundedCornerShape(14.dp)) { Icon(Icons.Filled.Download, null); Spacer(Modifier.width(8.dp)); Text("Download") }
+                CopyWatchRow()
                 if (options) Panel(Modifier.fillMaxWidth().padding(top = 14.dp)) {
                     Column(Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -249,6 +252,27 @@ object SocialDownloader {
             items(D.jobs, key = { it.id }) { j -> JobCard(j) { sign = D.sites.firstOrNull { s -> j.site.endsWith(s.domain.trimStart('.')) } } }
         }
     }
+}
+
+/** The switch for offering downloads when a link is copied in another app. Android lets only the person turn it on, in its own settings. */
+@Composable private fun CopyWatchRow() {
+    val ctx = LocalContext.current; val cs = MaterialTheme.colorScheme; var ask by remember { mutableStateOf(false) }
+    Group(Modifier.padding(top = 14.dp)) {
+        SettingRow(Icons.Filled.ContentPaste, "Ask when I copy a link", if (CopyWatch.on) "Copy a video link in any app and a small card offers to download it" else "Offers to download videos while you use other apps",
+            { if (CopyWatch.on) CopyWatch.turnOff() else ask = true }) { Switch(CopyWatch.on, { if (it) ask = true else CopyWatch.turnOff() }) }
+    }
+    if (ask) AlertDialog(onDismissRequest = { ask = false }, title = { Text("Turn on in Accessibility") },
+        text = {
+            Column {
+                Text("Find “Network: offer copied videos” in the next screen, often under Installed or Downloaded apps, and turn it on.")
+                Text("Network then notices when you copy something and checks if it's a video link. It can't read your screen, and copied text isn't kept.", Modifier.padding(top = 10.dp))
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    Text("If Android says the setting is restricted, open App info, tap the three dots at the top, choose “Allow restricted settings”, then come back here.", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    TextButton({ CopyWatch.openAppInfo(ctx) }, contentPadding = PaddingValues(0.dp)) { Text("Open App info") }
+                }
+            }
+        },
+        confirmButton = { TextButton({ ask = false; CopyWatch.openSettings(ctx) }) { Text("Open settings") } }, dismissButton = { TextButton({ ask = false }) { Text("Not now") } })
 }
 
 @Composable private fun JobCard(j: SocialDownloader.Job, signIn: () -> Unit) {

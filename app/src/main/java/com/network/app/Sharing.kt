@@ -44,10 +44,12 @@ object Incoming {
     class Share(val uris: List<Uri>, val group: String?)
     class Open(val uri: Uri)
     const val ACTION_OPEN_GROUP = "com.network.app.OPEN_GROUP"
+    const val ACTION_OPEN_TOOL = "com.network.app.OPEN_TOOL"
 
     var share by mutableStateOf<Share?>(null)
     var open by mutableStateOf<Open?>(null)
     var goGroup by mutableStateOf<String?>(null)
+    var goTool by mutableStateOf<String?>(null)
 
     @Suppress("DEPRECATION")
     fun handle(c: Context, i: Intent?) {
@@ -66,6 +68,7 @@ object Incoming {
             }
             Intent.ACTION_VIEW -> i.data?.let { open = Open(it) }
             ACTION_OPEN_GROUP -> goGroup = i.getStringExtra("gid")
+            ACTION_OPEN_TOOL -> goTool = i.getStringExtra("tool")
             CallAlerts.ACTION -> CallAlerts.handle(i.getStringExtra("op"))
         }
     }

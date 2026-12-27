@@ -114,6 +114,7 @@ private val tabs = listOf(NavTab("Chats", Icons.AutoMirrored.Filled.Chat), NavTa
     var page by remember { mutableStateOf<String?>(null) }        // pages opened from Me
     BackHandler(chat != null || tool != null || page != null) { if (chat != null) chat = null else if (tool != null) tool = null else page = null }
     LaunchedEffect(Incoming.goGroup) { Incoming.goGroup?.let { chat = "g:$it"; Incoming.goGroup = null } }
+    LaunchedEffect(Incoming.goTool) { Incoming.goTool?.let { chat = null; tool = it; Incoming.goTool = null } }
     Incoming.share?.let { sh -> ShareScreen(sh, { chat = "g:$it"; Incoming.share = null }) { Incoming.share = null }; return }
     Incoming.open?.let { op -> OpenAudioScreen(op, { chat = "g:$it"; Incoming.open = null }) { Incoming.open = null }; return }
     rv()
